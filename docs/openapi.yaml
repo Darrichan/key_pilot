@@ -1,0 +1,217 @@
+openapi: 3.1.0
+info:
+  title: KeyPilot Client Authorization API
+  version: 1.0.0
+  description: Language-neutral HTTPS/JSON API for project-scoped license activation and sessions.
+servers:
+  - url: https://your-domain.example/api/v1
+paths:
+  /session/challenge:
+    post:
+      summary: Create a one-time challenge
+      operationId: createChallenge
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ChallengeRequest'
+      responses:
+        '200':
+          description: Challenge created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ChallengeResponse'
+  /licenses/activate:
+    post:
+      summary: Activate a license and bind a device public key
+      operationId: activateLicense
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ActivateRequest'
+      responses:
+        '200':
+          description: License activated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SessionResponse'
+        '401': { $ref: '#/components/responses/AuthError' }
+        '403': { $ref: '#/components/responses/AuthError' }
+        '409': { $ref: '#/components/responses/AuthError' }
+  /session/open:
+    post:
+      summary: Open a new session for an already-bound device
+      operationId: openSession
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OpenSessionRequest'
+      responses:
+        '200':
+          description: Session opened
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SessionResponse'
+        '401': { $ref: '#/components/responses/AuthError' }
+  /session/heartbeat:
+    post:
+      summary: Renew a signed authorization lease
+      operationId: heartbeat
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SignedSessionRequest'
+      responses:
+        '200':
+          description: Authorization remains valid
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SessionResponse'
+        '409': { $ref: '#/components/responses/AuthError' }
+  /session/close:
+    post:
+      summary: Close and revoke the current session
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SignedSessionRequest'
+      responses:
+        '200': { description: Session closed }
+  /usage/consume:
+    post:
+      summary: Atomically consume units from a usage-based license
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: '#/components/schemas/SignedSessionRequest'
+                - type: object
+                  properties:
+                    amount: { type: integer, minimum: 1 }
+      responses:
+        '200': { description: Usage consumed }
+        '409': { $ref: '#/components/responses/AuthError' }
+  /entitlements:
+    post:
+      summary: Return feature codes available to the current session
+      operationId: getEntitlements
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SignedSessionRequest'
+      responses:
+        '200':
+          description: Feature entitlement list
+  /releases/latest:
+    get:
+      summary: Return version, announcement and download information
+      parameters:
+        - { name: project_id, in: query, required: true, schema: { type: string } }
+        - { name: app_id, in: query, required: true, schema: { type: string } }
+      responses:
+        '200': { description: Latest release }
+  /keys/current:
+    get:
+      summary: Return the current ES256 lease verification public key
+      responses:
+        '200': { description: Current public key }
+components:
+  responses:
+    AuthError:
+      description: Authorization request rejected
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+  schemas:
+    ChallengeRequest:
+      type: object
+      required: [project_id, app_id, installation_id]
+      properties:
+        project_id: { type: string }
+        app_id: { type: string }
+        installation_id: { type: string }
+    ChallengeResponse:
+      type: object
+      properties:
+        code: { const: CHALLENGE_CREATED }
+        data:
+          type: object
+          properties:
+            nonce: { type: string }
+            expires_at: { type: string, format: date-time }
+            server_time: { type: integer, format: int64 }
+    ActivateRequest:
+      allOf:
+        - $ref: '#/components/schemas/ChallengeRequest'
+        - type: object
+          required: [card_code, device_public_key, timestamp, nonce, signature]
+          properties:
+            card_code: { type: string }
+            device_name: { type: string }
+            fingerprint_hash: { type: string }
+            device_public_key: { type: object, description: P-256 public JWK }
+            platform: { type: string }
+            os_version: { type: string }
+            client_version: { type: string }
+            timestamp: { type: integer, format: int64 }
+            nonce: { type: string }
+            signature: { type: string, description: Base64url IEEE-P1363 ECDSA signature }
+    OpenSessionRequest:
+      allOf:
+        - $ref: '#/components/schemas/ChallengeRequest'
+        - type: object
+          required: [timestamp, nonce, signature]
+          properties:
+            client_version: { type: string }
+            timestamp: { type: integer, format: int64 }
+            nonce: { type: string }
+            signature: { type: string }
+    SignedSessionRequest:
+      type: object
+      required: [project_id, session_id, timestamp, nonce, signature]
+      properties:
+        project_id: { type: string }
+        session_id: { type: string }
+        timestamp: { type: integer, format: int64 }
+        nonce: { type: string }
+        signature: { type: string }
+    SessionResponse:
+      type: object
+      properties:
+        code: { type: string }
+        message: { type: string }
+        server_time: { type: integer, format: int64 }
+        data:
+          type: object
+          properties:
+            session_id: { type: string }
+            device_id: { type: string }
+            lease: { type: string, description: ES256 signed compact authorization lease }
+            lease_expires_at: { type: string, format: date-time }
+            heartbeat_seconds: { type: integer }
+            server_key_id: { type: string }
+            server_public_key: { type: object }
+    Error:
+      type: object
+      required: [code, message]
+      properties:
+        code: { type: string }
+        message: { type: string }
