@@ -397,12 +397,12 @@ function Overview({ onNavigate, metrics, rows }: { onNavigate: (key: NavKey) => 
     </section>
     <section className="dashboard-grid">
       <article className="panel chart-panel">
-        <div className="panel-head"><div><h2>激活趋势</h2><p>近 14 天所有项目的成功激活量</p></div><select aria-label="趋势时间范围"><option>近 14 天</option><option>近 30 天</option></select></div>
+        <div className="panel-head"><div><h2>激活趋势</h2><p>演示趋势图 · 顶部统计来自数据库</p></div><select aria-label="趋势时间范围"><option>近 14 天</option><option>近 30 天</option></select></div>
         <div className="chart-summary"><strong>3,842</strong><span>总激活数</span><em>↑ 14.2%</em></div>
         <div className="bar-chart" aria-label="近14天激活趋势图">{chart.map((height, index) => <div key={index} className="bar-column"><span style={{ height: `${height}%` }} /><i>{index % 2 === 0 ? `${14 + index}日` : ""}</i></div>)}</div>
       </article>
       <article className="panel security-panel">
-        <div className="panel-head"><div><h2>安全态势</h2><p>实时授权风险评分</p></div><button className="link-button" onClick={() => onNavigate("security")}>查看全部</button></div>
+        <div className="panel-head"><div><h2>安全态势</h2><p>示例评分 · 安全事件列表来自数据库</p></div><button className="link-button" onClick={() => onNavigate("security")}>查看全部</button></div>
         <div className="security-score"><div className="score-orbit"><strong>92</strong><span>安全分</span></div><div><span className="good-dot" />整体状态良好<small>较昨日提升 3 分</small></div></div>
         <div className="risk-row"><span><i className="risk-dot high" />签名异常</span><b>8</b><em>-3</em></div>
         <div className="risk-row"><span><i className="risk-dot medium" />异地登录</span><b>12</b><em>+2</em></div>
@@ -419,14 +419,23 @@ function Overview({ onNavigate, metrics, rows }: { onNavigate: (key: NavKey) => 
 }
 
 function ProjectsView({ projects, onCreate, onSelect, onDelete }: { projects: Project[]; onCreate: () => void; onSelect: (id: string) => void; onDelete: (project: Project) => void }) {
-  return <section className="project-grid">
-    {projects.map((project) => <article className="project-card" key={project.id}>
-      <div className="project-card-top"><span className="project-monogram" style={{ background: project.color }}>{project.name.slice(0, 1)}</span><StatusBadge status={project.status} /></div>
-      <h2>{project.name}</h2><code>{project.id}</code>
-      <div className="project-stats"><span><strong>{project.apps}</strong>客户端</span><span><strong>{project.licenses.toLocaleString()}</strong>授权</span></div>
-      <div className="project-meta"><span>{project.code}</span><div className="project-actions"><button className="delete-project-button" onClick={() => onDelete(project)}>删除</button><button onClick={() => onSelect(project.id)}>进入项目 →</button></div></div>
-    </article>)}
-    <button className="project-card add-project" onClick={onCreate}><span>＋</span><strong>创建新项目</strong><small>建立独立的授权与风控空间</small></button>
+  return <section className="panel project-list-panel">
+    <div className="table-scroll">
+      <table className="project-table">
+        <thead><tr><th>项目名称</th><th>项目编码</th><th>Project ID</th><th>客户端</th><th>授权数</th><th>状态</th><th>操作</th></tr></thead>
+        <tbody>{projects.map((project) => <tr key={project.id}>
+          <td><div className="project-name-cell"><span style={{ background: project.color }} /><strong>{project.name}</strong></div></td>
+          <td><code>{project.code}</code></td>
+          <td><code>{project.id}</code></td>
+          <td>{project.apps}</td>
+          <td>{project.licenses.toLocaleString()}</td>
+          <td><StatusBadge status={project.status} /></td>
+          <td><div className="row-actions project-row-actions"><button onClick={() => onSelect(project.id)}>进入</button><button className="danger-link" onClick={() => onDelete(project)}>删除</button></div></td>
+        </tr>)}</tbody>
+      </table>
+    </div>
+    {projects.length === 0 && <div className="empty-state"><strong>还没有项目</strong><small>点击右上角“创建项目”开始使用</small><button className="button primary compact" onClick={onCreate}>创建项目</button></div>}
+    <div className="pagination"><span>共 {projects.length} 个项目</span></div>
   </section>;
 }
 
