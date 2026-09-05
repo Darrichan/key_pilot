@@ -43,6 +43,11 @@ test("ships product metadata and removes temporary preview assets", async () => 
     readFile(new URL("../package.json", import.meta.url), "utf8"),
   ]);
   assert.match(page, /api\/admin\/bootstrap/);
+  assert.match(page, /project-table/);
+  assert.match(page, /正在获取卡密/);
+  assert.match(page, /pendingConfirmation/);
+  assert.doesNotMatch(page, /window\.(confirm|alert|prompt)/);
+  assert.doesNotMatch(page, /initialLicenses|initialProjects/);
   assert.match(page, /mobile-drawer/);
   assert.match(page, /永久删除项目/);
   assert.match(page, /confirmation_code/);

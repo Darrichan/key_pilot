@@ -28,6 +28,9 @@ type LicenseRow = {
 type DeviceRow = { id?: string; name: string; owner?: string; project: string; os: string; seen: string; risk: string };
 type SecurityRow = { id?: string; level: string; title: string; meta: string; time: string; action: string };
 type MetricValues = { activeLicenses: number; todayActivations: number; onlineDevices: number; riskBlocks: number };
+type PendingConfirmation =
+  | { kind: "license"; row: LicenseRow; action: "revoke" }
+  | { kind: "device"; row: DeviceRow; action: "unbind" };
 
 const navItems: { key: NavKey; label: string; icon: string }[] = [
   { key: "overview", label: "概览", icon: "⌂" },
@@ -37,34 +40,6 @@ const navItems: { key: NavKey; label: string; icon: string }[] = [
   { key: "openapi", label: "OpenAPI", icon: "〈〉" },
   { key: "security", label: "安全中心", icon: "◇" },
   { key: "settings", label: "系统设置", icon: "⚙" },
-];
-
-const initialProjects: Project[] = [
-  { id: "prj_01HQ8M2K9F", name: "星图数据助手", code: "STAR-DESK", apps: 3, licenses: 12840, status: "运行中", color: "#2764ff", appId: "app_windows_wpf" },
-  { id: "prj_01HQ9A7P3D", name: "灵犀自动化", code: "LINGXI-AUTO", apps: 2, licenses: 6318, status: "运行中", color: "#7c4dff", appId: "app_windows_wpf" },
-  { id: "prj_01HR1B4C8Q", name: "Lua 工具箱", code: "LUA-TOOLS", apps: 1, licenses: 860, status: "测试中", color: "#0ca678", appId: "app_lua" },
-];
-
-const initialLicenses: LicenseRow[] = [
-  { code: "STAR-8K7M-••••-Q2LX", project: "星图数据助手", plan: "专业版 · 年卡", device: "DESKTOP-7F2A", expires: "2027-08-24", status: "已激活" },
-  { code: "STAR-3P9D-••••-M6WR", project: "星图数据助手", plan: "标准版 · 月卡", device: "未绑定", expires: "激活后 30 天", status: "未激活" },
-  { code: "LXAU-5C2N-••••-R8EV", project: "灵犀自动化", plan: "团队版 · 年卡", device: "WIN-DEV-019", expires: "2026-09-03", status: "即将到期" },
-  { code: "LUA-7J4X-••••-P1DK", project: "Lua 工具箱", plan: "开发者 · 次数卡", device: "VM-LAB-03", expires: "剩余 368 次", status: "已激活" },
-  { code: "STAR-2B6H-••••-W9TN", project: "星图数据助手", plan: "专业版 · 永久", device: "PC-WORK-12", expires: "永久", status: "已冻结" },
-];
-
-const devices = [
-  { name: "DESKTOP-7F2A", owner: "用户 10827", project: "星图数据助手", os: "Windows 11", seen: "刚刚", risk: "可信" },
-  { name: "WIN-DEV-019", owner: "企业客户 A", project: "灵犀自动化", os: "Windows 10", seen: "3 分钟前", risk: "可信" },
-  { name: "VM-LAB-03", owner: "开发者 042", project: "Lua 工具箱", os: "Windows Server", seen: "18 分钟前", risk: "观察" },
-  { name: "OFFICE-PC-6", owner: "用户 10243", project: "星图数据助手", os: "Windows 11", seen: "2 小时前", risk: "可信" },
-];
-
-const securityEvents = [
-  { level: "高", title: "签名校验连续失败", meta: "星图数据助手 · 设备 UNKNOWN-32", time: "2 分钟前", action: "已阻断" },
-  { level: "中", title: "同一卡密短时间跨地区登录", meta: "灵犀自动化 · 上海 → 新加坡", time: "26 分钟前", action: "待确认" },
-  { level: "中", title: "客户端版本低于安全基线", meta: "星图数据助手 · v2.3.1", time: "1 小时前", action: "已要求升级" },
-  { level: "低", title: "设备指纹发生轻微变化", meta: "Lua 工具箱 · VM-LAB-03", time: "3 小时前", action: "观察中" },
 ];
 
 type ApiEndpointDoc = {
@@ -112,9 +87,9 @@ function StatusBadge({ status }: { status: string }) {
 
 export default function Home() {
   const [activeNav, setActiveNav] = useState<NavKey>("overview");
-  const [projects, setProjects] = useState(initialProjects);
-  const [projectId, setProjectId] = useState(initialProjects[0].id);
-  const [licenses, setLicenses] = useState(initialLicenses);
+  const [projects, setProjects] = useState<Project[]>([]);
+  const [projectId, setProjectId] = useState("");
+  const [licenses, setLicenses] = useState<LicenseRow[]>([]);
   const [mobileMenu, setMobileMenu] = useState(false);
   const [modal, setModal] = useState<"project" | "batch" | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<Project | null>(null);
@@ -122,23 +97,52 @@ export default function Home() {
   const [toast, setToast] = useState("");
   const [query, setQuery] = useState("");
   const [licenseFilter, setLicenseFilter] = useState("全部");
-  const [deviceRows, setDeviceRows] = useState<DeviceRow[]>(devices);
-  const [eventRows, setEventRows] = useState<SecurityRow[]>(securityEvents);
+  const [deviceRows, setDeviceRows] = useState<DeviceRow[]>([]);
+  const [eventRows, setEventRows] = useState<SecurityRow[]>([]);
   const [metrics, setMetrics] = useState<MetricValues>({ activeLicenses: 0, todayActivations: 0, onlineDevices: 0, riskBlocks: 0 });
   const [loading, setLoading] = useState(true);
+  const [contentLoading, setContentLoading] = useState("");
+  const [busyLabel, setBusyLabel] = useState("");
   const [authReady, setAuthReady] = useState(false);
   const [loadError, setLoadError] = useState("");
+  const [pendingConfirmation, setPendingConfirmation] = useState<PendingConfirmation | null>(null);
   const [adminUser, setAdminUser] = useState({ displayName: "超级管理员", email: "admin@keypilot.local" });
   const currentProject = projects.find((project) => project.id === projectId) ?? projects[0];
+  const currentProjectName = currentProject?.name ?? "";
   const [title, subtitle] = pageTitles[activeNav];
 
   const filteredLicenses = useMemo(() => licenses.filter((item) => {
     const matchesQuery = `${item.code}${item.project}${item.plan}${item.device}`.toLowerCase().includes(query.toLowerCase());
-    return item.project === currentProject.name && matchesQuery && (licenseFilter === "全部" || item.status === licenseFilter);
-  }), [licenses, query, licenseFilter, currentProject.name]);
+    return item.project === currentProjectName && matchesQuery && (licenseFilter === "全部" || item.status === licenseFilter);
+  }), [licenses, query, licenseFilter, currentProjectName]);
 
-  const currentDevices = useMemo(() => deviceRows.filter((item) => item.project === currentProject.name), [deviceRows, currentProject.name]);
-  const currentEvents = useMemo(() => eventRows.filter((item) => item.meta.includes(currentProject.name)), [eventRows, currentProject.name]);
+  const currentDevices = useMemo(() => deviceRows.filter((item) => item.project === currentProjectName), [deviceRows, currentProjectName]);
+  const currentEvents = useMemo(() => eventRows.filter((item) => item.meta.includes(currentProjectName)), [eventRows, currentProjectName]);
+
+  function applyDashboardData(body: Record<string, any>) {
+    const nextProjects: Project[] = body.projects.map((project: Record<string, unknown>) => ({
+      id: String(project.id), name: String(project.name), code: String(project.code), apps: Number(project.apps), licenses: Number(project.licenses),
+      status: project.environment === "testing" ? "测试中" : project.status === "active" ? "运行中" : "测试中", color: String(project.color), appId: String(project.default_app_id || ""),
+    }));
+    const nextLicenses: LicenseRow[] = body.licenses.map((item: Record<string, unknown>) => ({
+      id: String(item.id), code: String(item.code), project: String(item.project), plan: String(item.plan), device: String(item.device),
+      expires: formatExpiry(item.expires, item.remaining_uses), status: licenseStatus(String(item.status)),
+    }));
+    const nextDevices: DeviceRow[] = body.devices.map((item: Record<string, unknown>) => ({
+      id: String(item.id), name: String(item.name), owner: String(item.installation_id), project: String(item.project),
+      os: String(item.os_version || item.platform), seen: relativeTime(String(item.last_seen_at)), risk: item.risk === "trusted" ? "可信" : item.risk === "blocked" ? "已封禁" : "观察",
+    }));
+    const nextEvents: SecurityRow[] = body.securityEvents.map((item: Record<string, unknown>) => ({
+      id: String(item.id), level: item.level === "high" ? "高" : item.level === "medium" ? "中" : "低", title: String(item.title),
+      meta: `${item.project} · ${item.detail}`, time: relativeTime(String(item.created_at)), action: actionText(String(item.action)),
+    }));
+    setProjects(nextProjects);
+    if (nextProjects.length) setProjectId((existing) => nextProjects.some((item) => item.id === existing) ? existing : nextProjects[0].id);
+    setLicenses(nextLicenses); setDeviceRows(nextDevices); setEventRows(nextEvents);
+    setMetrics({ activeLicenses: Number(body.metrics?.active_licenses ?? 0), todayActivations: Number(body.metrics?.today_activations ?? 0), onlineDevices: Number(body.metrics?.online_devices ?? 0), riskBlocks: Number(body.metrics?.risk_blocks ?? 0) });
+    setAdminUser({ displayName: String(body.user?.displayName || "超级管理员"), email: String(body.user?.email || "admin@keypilot.local") });
+    setAuthReady(true);
+  }
 
   useEffect(() => {
     let alive = true;
@@ -154,38 +158,32 @@ export default function Home() {
       })
       .then((body) => {
         if (!alive || !body) return;
-        const nextProjects: Project[] = body.projects.map((project: Record<string, unknown>) => ({
-          id: String(project.id), name: String(project.name), code: String(project.code), apps: Number(project.apps), licenses: Number(project.licenses),
-          status: project.environment === "testing" ? "测试中" : project.status === "active" ? "运行中" : "测试中", color: String(project.color), appId: String(project.default_app_id || ""),
-        }));
-        const nextLicenses: LicenseRow[] = body.licenses.map((item: Record<string, unknown>) => ({
-          id: String(item.id), code: String(item.code), project: String(item.project), plan: String(item.plan), device: String(item.device),
-          expires: formatExpiry(item.expires, item.remaining_uses), status: licenseStatus(String(item.status)),
-        }));
-        const nextDevices: DeviceRow[] = body.devices.map((item: Record<string, unknown>) => ({
-          id: String(item.id), name: String(item.name), owner: String(item.installation_id), project: String(item.project),
-          os: String(item.os_version || item.platform), seen: relativeTime(String(item.last_seen_at)), risk: item.risk === "trusted" ? "可信" : item.risk === "blocked" ? "已封禁" : "观察",
-        }));
-        const nextEvents: SecurityRow[] = body.securityEvents.map((item: Record<string, unknown>) => ({
-          id: String(item.id), level: item.level === "high" ? "高" : item.level === "medium" ? "中" : "低", title: String(item.title),
-          meta: `${item.project} · ${item.detail}`, time: relativeTime(String(item.created_at)), action: actionText(String(item.action)),
-        }));
-        setProjects(nextProjects);
-        if (nextProjects.length) setProjectId((existing) => nextProjects.some((item) => item.id === existing) ? existing : nextProjects[0].id);
-        setLicenses(nextLicenses); setDeviceRows(nextDevices); setEventRows(nextEvents);
-        setMetrics({ activeLicenses: Number(body.metrics?.active_licenses ?? 0), todayActivations: Number(body.metrics?.today_activations ?? 0), onlineDevices: Number(body.metrics?.online_devices ?? 0), riskBlocks: Number(body.metrics?.risk_blocks ?? 0) });
-        setAdminUser({ displayName: String(body.user?.displayName || "超级管理员"), email: String(body.user?.email || "admin@keypilot.local") });
-        setAuthReady(true);
+        applyDashboardData(body);
       })
       .catch((error) => setLoadError(error instanceof Error ? error.message : "后台数据加载失败"))
       .finally(() => alive && setLoading(false));
     return () => { alive = false; };
   }, []);
 
+  async function refreshDashboard(key: NavKey) {
+    const labels: Record<NavKey, string> = { overview: "正在刷新概览", projects: "正在加载项目", licenses: "正在获取卡密", devices: "正在获取设备", openapi: "", security: "正在获取安全事件", settings: "" };
+    if (!labels[key]) return;
+    setContentLoading(labels[key]);
+    try {
+      const response = await fetch("/api/admin/bootstrap", { cache: "no-store" });
+      const body = await response.json();
+      if (response.status === 401) { window.location.replace(`/login?return_to=${encodeURIComponent(window.location.pathname + window.location.search)}`); return; }
+      if (!response.ok) throw new Error(body.message || "无法读取后台数据");
+      applyDashboardData(body);
+    } catch (error) { showToast(error instanceof Error ? error.message : "数据加载失败"); }
+    finally { setContentLoading(""); }
+  }
+
   function switchNav(key: NavKey) {
     setActiveNav(key);
     setMobileMenu(false);
     setQuery("");
+    void refreshDashboard(key);
   }
 
   function showToast(message: string) {
@@ -198,6 +196,7 @@ export default function Home() {
     const form = new FormData(event.currentTarget);
     const name = String(form.get("name") || "新项目");
     const code = String(form.get("code") || "NEW-PROJECT").toUpperCase();
+    setBusyLabel("正在创建项目");
     try {
       const response = await fetch("/api/admin/projects", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name, code, environment: form.get("environment") === "正式环境" ? "production" : "testing" }) });
       const body = await response.json();
@@ -205,6 +204,7 @@ export default function Home() {
       const project: Project = { ...body.project, status: "测试中", appId: body.app_id };
       setProjects((items) => [...items, project]); setProjectId(project.id); setModal(null); setActiveNav("projects"); showToast(`项目「${name}」已创建`);
     } catch (error) { showToast(error instanceof Error ? error.message : "创建项目失败"); }
+    finally { setBusyLabel(""); }
   }
 
   async function generateBatch(event: FormEvent<HTMLFormElement>) {
@@ -212,6 +212,7 @@ export default function Home() {
     const form = new FormData(event.currentTarget);
     const amount = Number(form.get("amount") || 100);
     const plan = String(form.get("plan") || "专业版 · 年卡");
+    setBusyLabel("正在安全生成卡密");
     try {
       const response = await fetch("/api/admin/licenses/generate", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ project_id: currentProject.id, amount, prefix: form.get("prefix") }) });
       const body = await response.json();
@@ -221,22 +222,24 @@ export default function Home() {
       downloadCodes(body.codes, `${currentProject.code}-${body.batch_id}.txt`);
       setModal(null); setActiveNav("licenses"); showToast(`已安全生成并下载 ${amount} 张卡密`);
     } catch (error) { showToast(error instanceof Error ? error.message : "生成卡密失败"); }
+    finally { setBusyLabel(""); }
   }
 
   async function changeLicense(row: LicenseRow, action: "freeze" | "unfreeze" | "revoke") {
     if (!row.id) return;
-    if (action === "revoke" && !window.confirm("作废后现有会话会立即失效，确认继续吗？")) return;
+    setBusyLabel(action === "unfreeze" ? "正在解冻卡密" : action === "freeze" ? "正在冻结卡密" : "正在作废卡密");
     try {
       const response = await fetch("/api/admin/licenses/action", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ license_id: row.id, action }) });
       const body = await response.json(); if (!response.ok) throw new Error(body.message || "操作失败");
       setLicenses((items) => items.map((item) => item.id === row.id ? { ...item, status: action === "unfreeze" ? "已激活" : "已冻结" } : item));
       showToast(action === "freeze" ? "卡密已冻结并吊销在线会话" : action === "unfreeze" ? "卡密已恢复" : "卡密已作废");
     } catch (error) { showToast(error instanceof Error ? error.message : "卡密操作失败"); }
+    finally { setBusyLabel(""); }
   }
 
   async function changeDevice(row: DeviceRow, action: "block" | "unblock" | "unbind" | "logout") {
     if (!row.id) return;
-    if (action === "unbind" && !window.confirm("解绑会撤销设备的所有在线会话，确认继续吗？")) return;
+    setBusyLabel(action === "unbind" ? "正在解绑设备" : action === "logout" ? "正在下线设备" : action === "block" ? "正在封禁设备" : "正在解除封禁");
     try {
       const response = await fetch("/api/admin/devices/action", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ device_id: row.id, action }) });
       const body = await response.json(); if (!response.ok) throw new Error(body.message || "设备操作失败");
@@ -244,11 +247,13 @@ export default function Home() {
       else if (action === "block" || action === "unblock") setDeviceRows((items) => items.map((item) => item.id === row.id ? { ...item, risk: action === "block" ? "已封禁" : "可信" } : item));
       showToast(action === "unbind" ? "设备已解绑" : action === "logout" ? "设备已强制下线" : action === "block" ? "设备已封禁" : "设备已解除封禁");
     } catch (error) { showToast(error instanceof Error ? error.message : "设备操作失败"); }
+    finally { setBusyLabel(""); }
   }
 
   async function deleteProject(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!deleteTarget) return;
+    setBusyLabel("正在删除项目");
     try {
       const response = await fetch("/api/admin/projects", { method: "DELETE", headers: { "content-type": "application/json" }, body: JSON.stringify({ project_id: deleteTarget.id, confirmation_code: deleteConfirmation }) });
       const body = await response.json();
@@ -261,18 +266,32 @@ export default function Home() {
       setEventRows((items) => items.filter((item) => !item.meta.includes(deleteTarget.name)));
       setDeleteTarget(null); setDeleteConfirmation(""); showToast(`项目「${deleteTarget.name}」已删除`);
     } catch (error) { showToast(error instanceof Error ? error.message : "删除项目失败"); }
+    finally { setBusyLabel(""); }
+  }
+
+  function confirmPendingAction() {
+    if (!pendingConfirmation) return;
+    const pending = pendingConfirmation;
+    setPendingConfirmation(null);
+    if (pending.kind === "license") void changeLicense(pending.row, pending.action);
+    else void changeDevice(pending.row, pending.action);
   }
 
   async function logout() {
+    setBusyLabel("正在退出登录");
     try {
       const response = await fetch("/api/auth/logout", { method: "POST" });
       if (!response.ok) throw new Error("退出失败");
       window.location.replace("/login");
-    } catch (error) { showToast(error instanceof Error ? error.message : "退出失败"); }
+    } catch (error) { showToast(error instanceof Error ? error.message : "退出失败"); setBusyLabel(""); }
   }
 
   if (!authReady) {
     return <main className="auth-state"><div className="auth-state-card"><div className="brand-mark"><span>K</span></div>{loading ? <><span className="auth-spinner"/><strong>正在验证管理员会话</strong><small>请稍候…</small></> : <><strong>后台暂时无法加载</strong><small>{loadError}</small><button onClick={() => window.location.reload()}>重新尝试</button></>}</div></main>;
+  }
+
+  if (!currentProject) {
+    return <main className="auth-state"><div className="auth-state-card"><div className="brand-mark"><span>K</span></div><strong>暂无可用项目</strong><small>服务器没有返回项目数据，请刷新后重试。</small><button onClick={() => window.location.reload()}>重新加载</button></div></main>;
   }
 
   const navigation = (
@@ -343,13 +362,15 @@ export default function Home() {
             </div>
           </section>
 
-          {activeNav === "overview" && <Overview onNavigate={switchNav} metrics={metrics} rows={filteredLicenses} />}
-          {activeNav === "projects" && <ProjectsView projects={projects} onCreate={() => setModal("project")} onSelect={(id) => { setProjectId(id); setActiveNav("overview"); }} onDelete={(project) => { setDeleteTarget(project); setDeleteConfirmation(""); }} />}
-          {activeNav === "licenses" && <LicensesView rows={filteredLicenses} filter={licenseFilter} setFilter={setLicenseFilter} onGenerate={() => setModal("batch")} onAction={changeLicense} />}
-          {activeNav === "devices" && <DevicesView rows={currentDevices} onAction={changeDevice} />}
-          {activeNav === "openapi" && <OpenApiView project={currentProject} onCopy={() => showToast("内容已复制")}/>}
-          {activeNav === "security" && <SecurityView rows={currentEvents} />}
-          {activeNav === "settings" && <SettingsView projectId={currentProject.id} onSaved={(message) => showToast(message)} />}
+          {contentLoading ? <section className="panel content-loading" aria-live="polite"><span className="auth-spinner"/><strong>{contentLoading}</strong><small>正在从服务器接口读取最新数据…</small></section> : <>
+            {activeNav === "overview" && <Overview onNavigate={switchNav} metrics={metrics} rows={filteredLicenses} />}
+            {activeNav === "projects" && <ProjectsView projects={projects} onCreate={() => setModal("project")} onSelect={(id) => { setProjectId(id); setActiveNav("overview"); void refreshDashboard("overview"); }} onDelete={(project) => { setDeleteTarget(project); setDeleteConfirmation(""); }} />}
+            {activeNav === "licenses" && <LicensesView rows={filteredLicenses} filter={licenseFilter} setFilter={setLicenseFilter} onGenerate={() => setModal("batch")} onAction={(row, action) => action === "revoke" ? setPendingConfirmation({ kind: "license", row, action }) : void changeLicense(row, action)} />}
+            {activeNav === "devices" && <DevicesView rows={currentDevices} onAction={(row, action) => action === "unbind" ? setPendingConfirmation({ kind: "device", row, action }) : void changeDevice(row, action)} />}
+            {activeNav === "openapi" && <OpenApiView project={currentProject} onCopy={() => showToast("内容已复制")}/>}
+            {activeNav === "security" && <SecurityView rows={currentEvents} />}
+            {activeNav === "settings" && <SettingsView projectId={currentProject.id} onSaved={(message) => showToast(message)} />}
+          </>}
         </div>
       </main>
 
@@ -378,6 +399,14 @@ export default function Home() {
           <form onSubmit={deleteProject}><label>请输入项目编码 <code>{deleteTarget.code}</code> 确认<input value={deleteConfirmation} onChange={(event) => setDeleteConfirmation(event.target.value.toUpperCase())} autoComplete="off" spellCheck={false} required autoFocus placeholder={deleteTarget.code} /></label><div className="modal-actions"><button type="button" className="button secondary" onClick={() => setDeleteTarget(null)}>取消</button><button className="button danger" disabled={deleteConfirmation !== deleteTarget.code}>永久删除项目</button></div></form>
         </div>
       </div>}
+      {pendingConfirmation && <div className="modal-layer" role="presentation" onMouseDown={(event) => event.currentTarget === event.target && setPendingConfirmation(null)}>
+        <div className="modal-card confirm-modal" role="dialog" aria-modal="true" aria-labelledby="confirm-action-title">
+          <div className="modal-head"><div><span className="eyebrow">二次确认</span><h2 id="confirm-action-title">{pendingConfirmation.kind === "license" ? "确认作废卡密" : "确认解绑设备"}</h2></div><button onClick={() => setPendingConfirmation(null)} aria-label="关闭">×</button></div>
+          <div className="delete-warning"><span>!</span><div><strong>{pendingConfirmation.kind === "license" ? pendingConfirmation.row.code : pendingConfirmation.row.name}</strong><p>{pendingConfirmation.kind === "license" ? "作废后该卡密及现有在线会话将立即失效。" : "解绑后该设备的所有在线会话会被撤销，需要重新激活才能使用。"}</p></div></div>
+          <div className="modal-actions"><button className="button secondary" onClick={() => setPendingConfirmation(null)}>取消</button><button className="button danger" onClick={confirmPendingAction}>确认执行</button></div>
+        </div>
+      </div>}
+      {busyLabel && <div className="busy-overlay" aria-live="assertive"><div><span className="auth-spinner"/><strong>{busyLabel}</strong><small>请稍候，不要重复操作</small></div></div>}
       {toast && <div className="toast"><span>✓</span>{toast}</div>}
     </div>
   );
@@ -528,9 +557,11 @@ function downloadCodes(codes: string[], filename: string) { const blob = new Blo
 function downloadLicenseReport(rows: LicenseRow[], filename: string) { const escape = (value: string) => `"${value.replaceAll('"', '""')}"`; const csv = `\ufeff${["卡密", "项目", "套餐", "设备", "有效期", "状态"].map(escape).join(",")}\n${rows.map((row) => [row.code, row.project, row.plan, row.device, row.expires, row.status].map(escape).join(",")).join("\n")}`; const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" })); const anchor = document.createElement("a"); anchor.href = url; anchor.download = filename; anchor.click(); URL.revokeObjectURL(url); }
 
 function SettingsView({ projectId, onSaved }: { projectId: string; onSaved: (message: string) => void }) {
+  const [saving, setSaving] = useState(false);
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
+    setSaving(true);
     try {
       const response = await fetch("/api/admin/settings", { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({
         project_id: projectId, heartbeat_seconds: Number(form.get("heartbeat")), lease_hours: Number(form.get("lease")), offline_grace_hours: Number(form.get("offline")), max_devices: Number(form.get("devices")), replay_protection: form.get("replay") === "on", auto_freeze_risk: form.get("freeze") === "on",
@@ -539,6 +570,7 @@ function SettingsView({ projectId, onSaved }: { projectId: string; onSaved: (mes
       if (!response.ok) throw new Error(body.message || "设置保存失败");
       onSaved("项目授权策略已保存并立即生效");
     } catch (error) { onSaved(error instanceof Error ? error.message : "设置保存失败"); }
+    finally { setSaving(false); }
   }
-  return <div className="settings-layout"><aside className="settings-nav"><button className="active">授权策略</button><button>管理员安全</button><button>通知与 Webhook</button><button>数据与备份</button></aside><form className="panel settings-form" onSubmit={save}><h2>项目授权策略</h2><p>保存后会在下一次激活或心跳续签时生效。</p><div className="form-grid"><label>心跳间隔<select name="heartbeat" defaultValue="180"><option value="60">1 分钟</option><option value="180">3 分钟</option><option value="300">5 分钟</option></select></label><label>授权租约<select name="lease" defaultValue="12"><option value="6">6 小时</option><option value="12">12 小时</option><option value="24">24 小时</option></select></label></div><div className="form-grid"><label>最大离线时间<select name="offline" defaultValue="24"><option value="0">必须在线</option><option value="12">12 小时</option><option value="24">24 小时</option><option value="72">72 小时</option></select></label><label>默认设备上限<input name="devices" type="number" min="1" max="20" defaultValue="1" /></label></div><label className="toggle-row"><span><strong>启用防重放</strong><small>校验时间戳、随机数与一次性挑战</small></span><input name="replay" type="checkbox" defaultChecked /></label><label className="toggle-row"><span><strong>高风险行为自动冻结</strong><small>达到风险阈值后停止签发新租约</small></span><input name="freeze" type="checkbox" defaultChecked /></label><label className="toggle-row"><span><strong>管理员敏感操作二次确认</strong><small>导出卡密、轮换密钥和删除项目时验证</small></span><input type="checkbox" defaultChecked /></label><div className="settings-actions"><button className="button primary">保存设置</button></div></form></div>;
+  return <div className="settings-layout"><aside className="settings-nav"><button className="active">授权策略</button><button>管理员安全</button><button>通知与 Webhook</button><button>数据与备份</button></aside><form className="panel settings-form" onSubmit={save}><h2>项目授权策略</h2><p>保存后会在下一次激活或心跳续签时生效。</p><div className="form-grid"><label>心跳间隔<select name="heartbeat" defaultValue="180"><option value="60">1 分钟</option><option value="180">3 分钟</option><option value="300">5 分钟</option></select></label><label>授权租约<select name="lease" defaultValue="12"><option value="6">6 小时</option><option value="12">12 小时</option><option value="24">24 小时</option></select></label></div><div className="form-grid"><label>最大离线时间<select name="offline" defaultValue="24"><option value="0">必须在线</option><option value="12">12 小时</option><option value="24">24 小时</option><option value="72">72 小时</option></select></label><label>默认设备上限<input name="devices" type="number" min="1" max="20" defaultValue="1" /></label></div><label className="toggle-row"><span><strong>启用防重放</strong><small>校验时间戳、随机数与一次性挑战</small></span><input name="replay" type="checkbox" defaultChecked /></label><label className="toggle-row"><span><strong>高风险行为自动冻结</strong><small>达到风险阈值后停止签发新租约</small></span><input name="freeze" type="checkbox" defaultChecked /></label><label className="toggle-row"><span><strong>管理员敏感操作二次确认</strong><small>导出卡密、轮换密钥和删除项目时验证</small></span><input type="checkbox" defaultChecked /></label><div className="settings-actions"><button className="button primary" disabled={saving}>{saving ? "正在保存…" : "保存设置"}</button></div></form></div>;
 }
