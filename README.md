@@ -1,100 +1,48 @@
-# vinext-starter
+# KeyPilot 授权中心
 
-A clean full-stack starter running on
-[vinext](https://github.com/cloudflare/vinext), with optional Cloudflare D1 and
-Drizzle support.
+面向多项目、多客户端和多语言接入的卡密授权管理平台。当前版本包含响应式管理后台、持久化关系模型、管理员项目权限、卡密生命周期、设备绑定、挑战响应认证、短期授权租约、心跳、防重放、远程吊销、次数扣减和C#/WPF客户端SDK基础包。
 
-## Prerequisites
-
-- Node.js `>=22.13.0`
-
-## Quick Start
+## 本地运行
 
 ```bash
-npm install
+npm ci
 npm run dev
+```
+
+打开 `http://localhost:3000`。本地开发环境使用项目内的D1状态目录并自动初始化数据库；线上管理员身份由站点平台的已认证用户请求头提供。
+
+## 验证
+
+在开发服务运行时执行：
+
+```bash
+npm run test:api
+npx tsc --noEmit
 npm run build
 ```
 
-This starter does not use `wrangler.jsonc`.
+端到端测试覆盖：创建项目、创建卡密批次、设备P-256签名、激活、签名心跳、防重放、冻结卡密、远程吊销会话及授权策略保存。
 
-## Included Shape
+## 主要目录
 
-- edit site code under `app/`
-- `.openai/hosting.json` declares optional Sites D1 and R2 bindings
-- `vite.config.ts` simulates declared bindings for local development
-- `db/schema.ts` starts intentionally empty
-- `examples/d1/` contains an optional D1 example surface
-- `drizzle.config.ts` supports local migration generation when needed
+- `app/page.tsx`：响应式管理后台。
+- `app/api/admin`：管理员项目、套餐、客户端、成员、卡密、设备及审计接口。
+- `app/api/v1`：语言无关的客户端授权OpenAPI。
+- `db/schema.ts`：项目级关系数据模型。
+- `drizzle`：可审计数据库迁移。
+- `lib/crypto.ts`：卡密摘要、设备签名校验和ES256授权租约。
+- `sdk/csharp`：C#/WPF Windows客户端SDK基础包。
+- `docs/openapi.yaml`：客户端接口规范。
+- `docs/security-model.md`：签名格式和信任边界。
 
-## Workspace Auth Headers
+## 客户端安全约束
 
-Signed-in visitors receive both `oai-authenticated-user-id` and `oai-authenticated-user-email`. Private Sites require every visitor to sign in; public Sites may also have anonymous visitors, for whom neither header is present.
+- `project_id`和`app_id`是公开标识，不是秘密。
+- 每台设备生成独立P-256密钥；私钥不发送到服务端。
+- 激活与登录先获取一次性挑战，心跳使用独立随机数。
+- 客户端必须固定一个初始可信服务端公钥，并通过可信更新链接受密钥轮换。
+- 管理员凭证和服务端签名私钥禁止进入客户端。
 
-The user ID is stable for the same user on the same Site and different across Sites. Email and name are intended for display or contact purposes.
+## 上线前
 
-SIWC-authenticated workspace sites may also receive
-`oai-authenticated-user-full-name` when the user's SIWC profile has a non-empty
-`name` claim. The full-name value is percent-encoded UTF-8 and is accompanied by
-`oai-authenticated-user-full-name-encoding: percent-encoded-utf-8`.
-
-Treat the full name as optional and fall back to email when it is absent:
-
-```tsx
-import { headers } from "next/headers";
-
-export default async function Home() {
-  const requestHeaders = await headers();
-  const userId = requestHeaders.get("oai-authenticated-user-id");
-  const email = requestHeaders.get("oai-authenticated-user-email");
-  const encodedFullName = requestHeaders.get("oai-authenticated-user-full-name");
-  const fullName =
-    encodedFullName &&
-    requestHeaders.get("oai-authenticated-user-full-name-encoding") ===
-      "percent-encoded-utf-8"
-      ? decodeURIComponent(encodedFullName)
-      : null;
-
-  const displayName = fullName ?? email;
-  // ...
-}
-```
-
-## Optional Dispatch-Owned ChatGPT Sign-In
-
-Import the ready-to-use helpers from `app/chatgpt-auth.ts` when the site needs
-optional or required ChatGPT sign-in:
-
-- Use `getChatGPTUser()` for optional signed-in UI.
-- Use `requireChatGPTUser(returnTo)` for server-rendered pages that should send
-  anonymous visitors through Sign in with ChatGPT.
-- Use `chatGPTSignInPath(returnTo)` and `chatGPTSignOutPath(returnTo)` for
-  browser links or actions.
-- Pass a same-origin relative `returnTo` path for the destination after sign-in
-  or sign-out. The helper validates and safely encodes it.
-- Mark protected pages with `export const dynamic = "force-dynamic"` because
-  they depend on per-request identity headers.
-
-Dispatch owns `/signin-with-chatgpt`, `/signout-with-chatgpt`, `/callback`, the
-OAuth cookies, and identity header injection. Do not implement app routes for
-those reserved paths. Routes that do not import and call the helper remain
-anonymous-compatible.
-
-SIWC establishes identity only; it does not prove workspace membership. Use the
-Sites hosting platform's access policy controls for workspace-wide restrictions,
-or enforce explicit server-side membership or allowlist checks.
-
-Use SIWC for account pages, user-specific dashboards, saved records, and write
-actions tied to the current ChatGPT user. Leave public content anonymous.
-
-## Useful Commands
-
-- `npm run dev`: start local development
-- `npm run build`: verify the vinext build output
-- `npm test`: build the starter and verify its rendered loading skeleton
-- `npm run db:generate`: generate Drizzle migrations after schema changes
-
-## Learn More
-
-- [vinext Documentation](https://github.com/cloudflare/vinext)
-- [Drizzle D1 Guide](https://orm.drizzle.team/docs/get-started/d1-new)
+当前签名私钥由服务初始化并存放于受访问控制的数据库。高价值商业场景应迁移至托管密钥服务或硬件安全模块，并配置备份、告警、数据保留和密钥轮换流程。

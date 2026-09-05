@@ -1,0 +1,40 @@
+import { ApiError, jsonError, requireAdmin, requireProjectRole } from "@/lib/auth";
+import { audit, database, id, now } from "@/lib/database";
+
+export const dynamic = "force-dynamic";
+
+export async function POST(request: Request) {
+  try {
+    const user = await requireAdmin(request);
+    const payload = await request.json() as { name?: string; code?: string; environment?: string };
+    const name = payload.name?.trim();
+    const code = payload.code?.trim().toUpperCase().replace(/[^A-Z0-9-]/g, "");
+    if (!name || !code) throw new ApiError(400, "VALIDATION_ERROR", "项目名称和编码不能为空");
+    const timestamp = now();
+    const projectId = id("prj");
+    const appId = id("app");
+    const planId = id("plan");
+    await database().batch([
+      database().prepare("INSERT INTO projects(id, owner_user_id, name, code, environment, status, color, created_at, updated_at) VALUES(?, ?, ?, ?, ?, 'active', '#ef7b45', ?, ?)").bind(projectId, user.userId, name, code, payload.environment === "production" ? "production" : "testing", timestamp, timestamp),
+      database().prepare("INSERT INTO apps(id, project_id, name, platform, status, min_version, latest_version, created_at, updated_at) VALUES(?, ?, ?, 'generic', 'active', '1.0.0', '1.0.0', ?, ?)").bind(appId, projectId, `${name}客户端`, timestamp, timestamp),
+      database().prepare("INSERT INTO plans(id, project_id, name, kind, duration_days, max_devices, entitlements, status, created_at, updated_at) VALUES(?, ?, '专业版 · 年卡', 'duration', 365, 1, '[\"CORE\"]', 'active', ?, ?)").bind(planId, projectId, timestamp, timestamp),
+      database().prepare("INSERT INTO project_settings(project_id, heartbeat_seconds, lease_hours, offline_grace_hours, max_devices, replay_protection, auto_freeze_risk, updated_at) VALUES(?, 180, 12, 24, 1, 1, 1, ?)").bind(projectId, timestamp),
+    ]);
+    await audit(user.userId, projectId, "project.create", "project", projectId, { name, code });
+    return Response.json({ project: { id: projectId, name, code, environment: payload.environment ?? "testing", status: "active", color: "#ef7b45", apps: 1, licenses: 0 }, app_id: appId, plan_id: planId }, { status: 201 });
+  } catch (error) { return jsonError(error); }
+}
+
+export async function PUT(request: Request) {
+  try {
+    const user = await requireAdmin(request);
+    const body = await request.json() as { project_id?: string; name?: string; environment?: string; status?: "active" | "disabled" | "archived" };
+    if (!body.project_id) throw new ApiError(400, "PROJECT_REQUIRED", "缺少项目ID");
+    await requireProjectRole(user.userId, body.project_id, ["owner", "admin"]);
+    await database().prepare("UPDATE projects SET name = COALESCE(?, name), environment = COALESCE(?, environment), status = COALESCE(?, status), updated_at = ? WHERE id = ?")
+      .bind(body.name?.trim() || null, body.environment ?? null, body.status ?? null, now(), body.project_id).run();
+    if (body.status === "disabled" || body.status === "archived") await database().prepare("UPDATE sessions SET status = 'revoked' WHERE project_id = ?").bind(body.project_id).run();
+    await audit(user.userId, body.project_id, "project.update", "project", body.project_id, body as Record<string, unknown>);
+    return Response.json({ ok: true });
+  } catch (error) { return jsonError(error); }
+}

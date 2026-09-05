@@ -1,6 +1,6 @@
 "use client";
 
-import { FormEvent, useMemo, useState } from "react";
+import { FormEvent, useEffect, useMemo, useState } from "react";
 
 type NavKey = "overview" | "projects" | "licenses" | "devices" | "openapi" | "security" | "settings";
 
@@ -12,9 +12,11 @@ type Project = {
   licenses: number;
   status: "运行中" | "测试中";
   color: string;
+  appId?: string;
 };
 
 type LicenseRow = {
+  id?: string;
   code: string;
   project: string;
   plan: string;
@@ -22,6 +24,10 @@ type LicenseRow = {
   expires: string;
   status: "已激活" | "未激活" | "即将到期" | "已冻结";
 };
+
+type DeviceRow = { id?: string; name: string; owner?: string; project: string; os: string; seen: string; risk: string };
+type SecurityRow = { id?: string; level: string; title: string; meta: string; time: string; action: string };
+type MetricValues = { activeLicenses: number; todayActivations: number; onlineDevices: number; riskBlocks: number };
 
 const navItems: { key: NavKey; label: string; icon: string }[] = [
   { key: "overview", label: "概览", icon: "⌂" },
@@ -34,9 +40,9 @@ const navItems: { key: NavKey; label: string; icon: string }[] = [
 ];
 
 const initialProjects: Project[] = [
-  { id: "prj_01HQ8M2K9F", name: "星图数据助手", code: "STAR-DESK", apps: 3, licenses: 12840, status: "运行中", color: "#2764ff" },
-  { id: "prj_01HQ9A7P3D", name: "灵犀自动化", code: "LINGXI-AUTO", apps: 2, licenses: 6318, status: "运行中", color: "#7c4dff" },
-  { id: "prj_01HR1B4C8Q", name: "Lua 工具箱", code: "LUA-TOOLS", apps: 1, licenses: 860, status: "测试中", color: "#0ca678" },
+  { id: "prj_01HQ8M2K9F", name: "星图数据助手", code: "STAR-DESK", apps: 3, licenses: 12840, status: "运行中", color: "#2764ff", appId: "app_windows_wpf" },
+  { id: "prj_01HQ9A7P3D", name: "灵犀自动化", code: "LINGXI-AUTO", apps: 2, licenses: 6318, status: "运行中", color: "#7c4dff", appId: "app_windows_wpf" },
+  { id: "prj_01HR1B4C8Q", name: "Lua 工具箱", code: "LUA-TOOLS", apps: 1, licenses: 860, status: "测试中", color: "#0ca678", appId: "app_lua" },
 ];
 
 const initialLicenses: LicenseRow[] = [
@@ -100,13 +106,56 @@ export default function Home() {
   const [toast, setToast] = useState("");
   const [query, setQuery] = useState("");
   const [licenseFilter, setLicenseFilter] = useState("全部");
+  const [deviceRows, setDeviceRows] = useState<DeviceRow[]>(devices);
+  const [eventRows, setEventRows] = useState<SecurityRow[]>(securityEvents);
+  const [metrics, setMetrics] = useState<MetricValues>({ activeLicenses: 0, todayActivations: 0, onlineDevices: 0, riskBlocks: 0 });
+  const [loading, setLoading] = useState(true);
   const currentProject = projects.find((project) => project.id === projectId) ?? projects[0];
   const [title, subtitle] = pageTitles[activeNav];
 
   const filteredLicenses = useMemo(() => licenses.filter((item) => {
     const matchesQuery = `${item.code}${item.project}${item.plan}${item.device}`.toLowerCase().includes(query.toLowerCase());
-    return matchesQuery && (licenseFilter === "全部" || item.status === licenseFilter);
-  }), [licenses, query, licenseFilter]);
+    return item.project === currentProject.name && matchesQuery && (licenseFilter === "全部" || item.status === licenseFilter);
+  }), [licenses, query, licenseFilter, currentProject.name]);
+
+  const currentDevices = useMemo(() => deviceRows.filter((item) => item.project === currentProject.name), [deviceRows, currentProject.name]);
+  const currentEvents = useMemo(() => eventRows.filter((item) => item.meta.includes(currentProject.name)), [eventRows, currentProject.name]);
+
+  useEffect(() => {
+    let alive = true;
+    fetch("/api/admin/bootstrap", { cache: "no-store" })
+      .then(async (response) => {
+        const body = await response.json();
+        if (!response.ok) throw new Error(body.message || "无法读取后台数据");
+        return body;
+      })
+      .then((body) => {
+        if (!alive) return;
+        const nextProjects: Project[] = body.projects.map((project: Record<string, unknown>) => ({
+          id: String(project.id), name: String(project.name), code: String(project.code), apps: Number(project.apps), licenses: Number(project.licenses),
+          status: project.environment === "testing" ? "测试中" : project.status === "active" ? "运行中" : "测试中", color: String(project.color), appId: String(project.default_app_id || ""),
+        }));
+        const nextLicenses: LicenseRow[] = body.licenses.map((item: Record<string, unknown>) => ({
+          id: String(item.id), code: String(item.code), project: String(item.project), plan: String(item.plan), device: String(item.device),
+          expires: formatExpiry(item.expires, item.remaining_uses), status: licenseStatus(String(item.status)),
+        }));
+        const nextDevices: DeviceRow[] = body.devices.map((item: Record<string, unknown>) => ({
+          id: String(item.id), name: String(item.name), owner: String(item.installation_id), project: String(item.project),
+          os: String(item.os_version || item.platform), seen: relativeTime(String(item.last_seen_at)), risk: item.risk === "trusted" ? "可信" : item.risk === "blocked" ? "已封禁" : "观察",
+        }));
+        const nextEvents: SecurityRow[] = body.securityEvents.map((item: Record<string, unknown>) => ({
+          id: String(item.id), level: item.level === "high" ? "高" : item.level === "medium" ? "中" : "低", title: String(item.title),
+          meta: `${item.project} · ${item.detail}`, time: relativeTime(String(item.created_at)), action: actionText(String(item.action)),
+        }));
+        setProjects(nextProjects);
+        if (nextProjects.length) setProjectId((existing) => nextProjects.some((item) => item.id === existing) ? existing : nextProjects[0].id);
+        setLicenses(nextLicenses); setDeviceRows(nextDevices); setEventRows(nextEvents);
+        setMetrics({ activeLicenses: Number(body.metrics?.active_licenses ?? 0), todayActivations: Number(body.metrics?.today_activations ?? 0), onlineDevices: Number(body.metrics?.online_devices ?? 0), riskBlocks: Number(body.metrics?.risk_blocks ?? 0) });
+      })
+      .catch((error) => showToast(error instanceof Error ? error.message : "后台数据加载失败"))
+      .finally(() => alive && setLoading(false));
+    return () => { alive = false; };
+  }, []);
 
   function switchNav(key: NavKey) {
     setActiveNav(key);
@@ -119,43 +168,57 @@ export default function Home() {
     window.setTimeout(() => setToast(""), 2600);
   }
 
-  function createProject(event: FormEvent<HTMLFormElement>) {
+  async function createProject(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
     const name = String(form.get("name") || "新项目");
     const code = String(form.get("code") || "NEW-PROJECT").toUpperCase();
-    const project: Project = {
-      id: `prj_${Date.now().toString(36).toUpperCase()}`,
-      name,
-      code,
-      apps: 0,
-      licenses: 0,
-      status: "测试中",
-      color: "#ef7b45",
-    };
-    setProjects((items) => [...items, project]);
-    setProjectId(project.id);
-    setModal(null);
-    setActiveNav("projects");
-    showToast(`项目「${name}」已创建`);
+    try {
+      const response = await fetch("/api/admin/projects", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name, code, environment: form.get("environment") === "正式环境" ? "production" : "testing" }) });
+      const body = await response.json();
+      if (!response.ok) throw new Error(body.message || "创建项目失败");
+      const project: Project = { ...body.project, status: "测试中", appId: body.app_id };
+      setProjects((items) => [...items, project]); setProjectId(project.id); setModal(null); setActiveNav("projects"); showToast(`项目「${name}」已创建`);
+    } catch (error) { showToast(error instanceof Error ? error.message : "创建项目失败"); }
   }
 
-  function generateBatch(event: FormEvent<HTMLFormElement>) {
+  async function generateBatch(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
     const amount = Number(form.get("amount") || 100);
     const plan = String(form.get("plan") || "专业版 · 年卡");
-    setLicenses((items) => [{
-      code: `${currentProject.code.slice(0, 4)}-${Math.random().toString(36).slice(2, 6).toUpperCase()}-••••-${Math.random().toString(36).slice(2, 6).toUpperCase()}`,
-      project: currentProject.name,
-      plan,
-      device: "未绑定",
-      expires: "激活后开始计时",
-      status: "未激活",
-    }, ...items]);
-    setModal(null);
-    setActiveNav("licenses");
-    showToast(`已生成 ${amount} 张卡密，可前往批次记录导出`);
+    try {
+      const response = await fetch("/api/admin/licenses/generate", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ project_id: currentProject.id, amount, prefix: form.get("prefix") }) });
+      const body = await response.json();
+      if (!response.ok) throw new Error(body.message || "生成卡密失败");
+      const generated: LicenseRow[] = body.licenses.map((item: { id: string; code: string; masked: string }) => ({ id: item.id, code: item.masked || maskClientCode(item.code), project: currentProject.name, plan, device: "未绑定", expires: "激活后开始计时", status: "未激活" }));
+      setLicenses((items) => [...generated, ...items]);
+      downloadCodes(body.codes, `${currentProject.code}-${body.batch_id}.txt`);
+      setModal(null); setActiveNav("licenses"); showToast(`已安全生成并下载 ${amount} 张卡密`);
+    } catch (error) { showToast(error instanceof Error ? error.message : "生成卡密失败"); }
+  }
+
+  async function changeLicense(row: LicenseRow, action: "freeze" | "unfreeze" | "revoke") {
+    if (!row.id) return;
+    if (action === "revoke" && !window.confirm("作废后现有会话会立即失效，确认继续吗？")) return;
+    try {
+      const response = await fetch("/api/admin/licenses/action", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ license_id: row.id, action }) });
+      const body = await response.json(); if (!response.ok) throw new Error(body.message || "操作失败");
+      setLicenses((items) => items.map((item) => item.id === row.id ? { ...item, status: action === "unfreeze" ? "已激活" : "已冻结" } : item));
+      showToast(action === "freeze" ? "卡密已冻结并吊销在线会话" : action === "unfreeze" ? "卡密已恢复" : "卡密已作废");
+    } catch (error) { showToast(error instanceof Error ? error.message : "卡密操作失败"); }
+  }
+
+  async function changeDevice(row: DeviceRow, action: "block" | "unblock" | "unbind" | "logout") {
+    if (!row.id) return;
+    if (action === "unbind" && !window.confirm("解绑会撤销设备的所有在线会话，确认继续吗？")) return;
+    try {
+      const response = await fetch("/api/admin/devices/action", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ device_id: row.id, action }) });
+      const body = await response.json(); if (!response.ok) throw new Error(body.message || "设备操作失败");
+      if (action === "unbind") setDeviceRows((items) => items.filter((item) => item.id !== row.id));
+      else if (action === "block" || action === "unblock") setDeviceRows((items) => items.map((item) => item.id === row.id ? { ...item, risk: action === "block" ? "已封禁" : "可信" } : item));
+      showToast(action === "unbind" ? "设备已解绑" : action === "logout" ? "设备已强制下线" : action === "block" ? "设备已封禁" : "设备已解除封禁");
+    } catch (error) { showToast(error instanceof Error ? error.message : "设备操作失败"); }
   }
 
   const navigation = (
@@ -219,20 +282,20 @@ export default function Home() {
 
         <div className="page-wrap">
           <section className="page-heading">
-            <div><span className="eyebrow">{currentProject.code} · 正式环境</span><h1>{title}</h1><p>{subtitle}</p></div>
+            <div><span className="eyebrow">{currentProject.code} · 正式环境 {loading ? "· 正在同步" : "· 已同步"}</span><h1>{title}</h1><p>{subtitle}</p></div>
             <div className="heading-actions">
-              <button className="button secondary" onClick={() => showToast("报表已开始生成")}>导出报表</button>
+              <button className="button secondary" onClick={() => { downloadLicenseReport(filteredLicenses, `${currentProject.code}-licenses.csv`); showToast("当前项目报表已导出"); }}>导出报表</button>
               <button className="button primary" onClick={() => setModal(activeNav === "projects" ? "project" : "batch")}>{activeNav === "projects" ? "+ 创建项目" : "+ 生成卡密"}</button>
             </div>
           </section>
 
-          {activeNav === "overview" && <Overview onNavigate={switchNav} />}
-          {activeNav === "projects" && <ProjectsView projects={projects} onCreate={() => setModal("project")} />}
-          {activeNav === "licenses" && <LicensesView rows={filteredLicenses} filter={licenseFilter} setFilter={setLicenseFilter} onGenerate={() => setModal("batch")} />}
-          {activeNav === "devices" && <DevicesView />}
+          {activeNav === "overview" && <Overview onNavigate={switchNav} metrics={metrics} rows={filteredLicenses} />}
+          {activeNav === "projects" && <ProjectsView projects={projects} onCreate={() => setModal("project")} onSelect={(id) => { setProjectId(id); setActiveNav("overview"); }} />}
+          {activeNav === "licenses" && <LicensesView rows={filteredLicenses} filter={licenseFilter} setFilter={setLicenseFilter} onGenerate={() => setModal("batch")} onAction={changeLicense} />}
+          {activeNav === "devices" && <DevicesView rows={currentDevices} onAction={changeDevice} />}
           {activeNav === "openapi" && <OpenApiView project={currentProject} onCopy={() => showToast("示例请求已复制")}/>} 
-          {activeNav === "security" && <SecurityView />}
-          {activeNav === "settings" && <SettingsView onSave={() => showToast("设置已保存并立即生效")} />}
+          {activeNav === "security" && <SecurityView rows={currentEvents} />}
+          {activeNav === "settings" && <SettingsView projectId={currentProject.id} onSaved={(message) => showToast(message)} />}
         </div>
       </main>
 
@@ -259,17 +322,17 @@ export default function Home() {
   );
 }
 
-function Overview({ onNavigate }: { onNavigate: (key: NavKey) => void }) {
-  const metrics = [
-    { label: "有效授权", value: "20,018", delta: "+8.4%", note: "较上月", icon: "⌁", tone: "blue" },
-    { label: "今日激活", value: "386", delta: "+12.6%", note: "昨日同期", icon: "↗", tone: "purple" },
-    { label: "在线设备", value: "1,284", delta: "96.8%", note: "心跳正常", icon: "▣", tone: "green" },
-    { label: "风险阻断", value: "23", delta: "-18.2%", note: "近 24 小时", icon: "◇", tone: "orange" },
+function Overview({ onNavigate, metrics, rows }: { onNavigate: (key: NavKey) => void; metrics: MetricValues; rows: LicenseRow[] }) {
+  const metricCards = [
+    { label: "有效授权", value: metrics.activeLicenses.toLocaleString(), delta: "实时", note: "数据库统计", icon: "⌁", tone: "blue" },
+    { label: "今日激活", value: metrics.todayActivations.toLocaleString(), delta: "今日", note: "成功激活", icon: "↗", tone: "purple" },
+    { label: "在线设备", value: metrics.onlineDevices.toLocaleString(), delta: "实时", note: "会话有效", icon: "▣", tone: "green" },
+    { label: "风险阻断", value: metrics.riskBlocks.toLocaleString(), delta: "近24h", note: "自动处置", icon: "◇", tone: "orange" },
   ];
   const chart = [32, 47, 39, 58, 52, 66, 61, 74, 69, 84, 77, 92, 86, 94];
   return <>
     <section className="metric-grid">
-      {metrics.map((metric) => <article className="metric-card" key={metric.label}><div className={`metric-icon ${metric.tone}`}>{metric.icon}</div><div className="metric-copy"><span>{metric.label}</span><strong>{metric.value}</strong><small><b>{metric.delta}</b> {metric.note}</small></div></article>)}
+      {metricCards.map((metric) => <article className="metric-card" key={metric.label}><div className={`metric-icon ${metric.tone}`}>{metric.icon}</div><div className="metric-copy"><span>{metric.label}</span><strong>{metric.value}</strong><small><b>{metric.delta}</b> {metric.note}</small></div></article>)}
     </section>
     <section className="dashboard-grid">
       <article className="panel chart-panel">
@@ -288,47 +351,67 @@ function Overview({ onNavigate }: { onNavigate: (key: NavKey) => void }) {
     <section className="panel recent-panel">
       <div className="panel-head"><div><h2>最近激活</h2><p>来自不同项目的最新授权记录</p></div><button className="link-button" onClick={() => onNavigate("licenses")}>管理全部卡密</button></div>
       <div className="table-scroll"><table><thead><tr><th>卡密</th><th>项目 / 套餐</th><th>设备</th><th>激活时间</th><th>状态</th></tr></thead><tbody>
-        {initialLicenses.slice(0, 4).map((row, index) => <tr key={row.code}><td><code>{row.code}</code></td><td><strong>{row.project}</strong><small>{row.plan}</small></td><td>{row.device}</td><td>{index === 0 ? "刚刚" : `${index * 7} 分钟前`}</td><td><StatusBadge status={row.status} /></td></tr>)}
+        {rows.slice(0, 4).map((row, index) => <tr key={row.id ?? row.code}><td><code>{row.code}</code></td><td><strong>{row.project}</strong><small>{row.plan}</small></td><td>{row.device}</td><td>{index === 0 ? "刚刚" : `${index * 7} 分钟前`}</td><td><StatusBadge status={row.status} /></td></tr>)}
       </tbody></table></div>
     </section>
   </>;
 }
 
-function ProjectsView({ projects, onCreate }: { projects: Project[]; onCreate: () => void }) {
+function ProjectsView({ projects, onCreate, onSelect }: { projects: Project[]; onCreate: () => void; onSelect: (id: string) => void }) {
   return <section className="project-grid">
     {projects.map((project) => <article className="project-card" key={project.id}>
       <div className="project-card-top"><span className="project-monogram" style={{ background: project.color }}>{project.name.slice(0, 1)}</span><StatusBadge status={project.status} /></div>
       <h2>{project.name}</h2><code>{project.id}</code>
       <div className="project-stats"><span><strong>{project.apps}</strong>客户端</span><span><strong>{project.licenses.toLocaleString()}</strong>授权</span></div>
-      <div className="project-meta"><span>{project.code}</span><button>进入项目 →</button></div>
+      <div className="project-meta"><span>{project.code}</span><button onClick={() => onSelect(project.id)}>进入项目 →</button></div>
     </article>)}
     <button className="project-card add-project" onClick={onCreate}><span>＋</span><strong>创建新项目</strong><small>建立独立的授权与风控空间</small></button>
   </section>;
 }
 
-function LicensesView({ rows, filter, setFilter, onGenerate }: { rows: LicenseRow[]; filter: string; setFilter: (value: string) => void; onGenerate: () => void }) {
+function LicensesView({ rows, filter, setFilter, onGenerate, onAction }: { rows: LicenseRow[]; filter: string; setFilter: (value: string) => void; onGenerate: () => void; onAction: (row: LicenseRow, action: "freeze" | "unfreeze" | "revoke") => void }) {
   return <section className="panel license-panel">
     <div className="license-toolbar"><div className="filter-tabs">{["全部", "已激活", "未激活", "即将到期", "已冻结"].map((item) => <button key={item} className={filter === item ? "active" : ""} onClick={() => setFilter(item)}>{item}</button>)}</div><button className="button primary compact" onClick={onGenerate}>+ 生成批次</button></div>
     <div className="table-scroll"><table className="license-table"><thead><tr><th><input type="checkbox" aria-label="全选" /></th><th>卡密</th><th>所属项目</th><th>套餐</th><th>绑定设备</th><th>有效期</th><th>状态</th><th /></tr></thead><tbody>
-      {rows.map((row) => <tr key={row.code}><td><input type="checkbox" aria-label={`选择 ${row.code}`} /></td><td><code>{row.code}</code></td><td>{row.project}</td><td>{row.plan}</td><td>{row.device}</td><td>{row.expires}</td><td><StatusBadge status={row.status} /></td><td><button className="more-button" aria-label="更多操作">•••</button></td></tr>)}
+      {rows.map((row) => <tr key={row.id ?? row.code}><td><input type="checkbox" aria-label={`选择 ${row.code}`} /></td><td><code>{row.code}</code></td><td>{row.project}</td><td>{row.plan}</td><td>{row.device}</td><td>{row.expires}</td><td><StatusBadge status={row.status} /></td><td><div className="row-actions"><button onClick={() => onAction(row, row.status === "已冻结" ? "unfreeze" : "freeze")}>{row.status === "已冻结" ? "解冻" : "冻结"}</button><button className="danger-link" onClick={() => onAction(row, "revoke")}>作废</button></div></td></tr>)}
     </tbody></table></div>
     {!rows.length && <div className="empty-state"><span>⌕</span><strong>没有匹配的卡密</strong><small>换一个关键词或状态试试</small></div>}
     <div className="pagination"><span>共 {rows.length} 条记录</span><div><button disabled>‹</button><button className="active">1</button><button>2</button><button>3</button><button>›</button></div></div>
   </section>;
 }
 
-function DevicesView() {
-  return <div className="split-layout"><section className="panel device-panel"><div className="panel-head"><div><h2>在线设备</h2><p>当前共有 1,284 台设备保持授权心跳</p></div><span className="live-indicator"><i />实时更新</span></div><div className="device-list">{devices.map((device) => <article key={device.name}><div className="device-icon">▣</div><div className="device-main"><strong>{device.name}</strong><span>{device.owner} · {device.project}</span></div><div className="device-os"><strong>{device.os}</strong><span>{device.seen}</span></div><StatusBadge status={device.risk} /><button className="more-button">•••</button></article>)}</div></section><aside className="panel lease-card"><span className="eyebrow">LEASE POLICY</span><h2>授权租约策略</h2><p>短期租约让被冻结或被破解的客户端快速失效。</p><div className="lease-value"><strong>12</strong><span>小时<br/>默认租约</span></div><dl><div><dt>心跳间隔</dt><dd>3 分钟</dd></div><div><dt>最大离线</dt><dd>24 小时</dd></div><div><dt>单卡设备</dt><dd>1 台</dd></div></dl><button className="button secondary full">调整项目策略</button></aside></div>;
+function DevicesView({ rows, onAction }: { rows: DeviceRow[]; onAction: (row: DeviceRow, action: "block" | "unblock" | "unbind" | "logout") => void }) {
+  return <div className="split-layout"><section className="panel device-panel"><div className="panel-head"><div><h2>授权设备</h2><p>当前项目共有 {rows.length} 台已绑定设备</p></div><span className="live-indicator"><i />实时数据</span></div><div className="device-list">{rows.map((device) => <article key={device.id ?? device.name}><div className="device-icon">▣</div><div className="device-main"><strong>{device.name}</strong><span>{device.owner} · {device.project}</span></div><div className="device-os"><strong>{device.os}</strong><span>{device.seen}</span></div><StatusBadge status={device.risk} /><div className="row-actions"><button onClick={() => onAction(device, device.risk === "已封禁" ? "unblock" : "block")}>{device.risk === "已封禁" ? "解封" : "封禁"}</button><button className="danger-link" onClick={() => onAction(device, "unbind")}>解绑</button></div></article>)}</div>{!rows.length && <div className="empty-state"><span>▣</span><strong>暂无绑定设备</strong><small>客户端首次激活后会出现在这里</small></div>}</section><aside className="panel lease-card"><span className="eyebrow">LEASE POLICY</span><h2>授权租约策略</h2><p>短期租约让被冻结或被破解的客户端快速失效。</p><div className="lease-value"><strong>12</strong><span>小时<br/>默认租约</span></div><dl><div><dt>心跳间隔</dt><dd>3 分钟</dd></div><div><dt>最大离线</dt><dd>24 小时</dd></div><div><dt>单卡设备</dt><dd>1 台</dd></div></dl><button className="button secondary full">调整项目策略</button></aside></div>;
 }
 
 function OpenApiView({ project, onCopy }: { project: Project; onCopy: () => void }) {
-  return <div className="api-layout"><section className="panel api-intro"><div className="api-tag">API v1 · 稳定</div><h2>用同一种协议，接入任何语言</h2><p>所有客户端使用 HTTPS + JSON。Project ID、App ID、时间戳、随机数与设备签名共同确定请求身份。</p><div className="api-project"><span>当前 Project ID</span><code>{project.id}</code><button onClick={onCopy}>复制</button></div><div className="language-list"><span>C#</span><span>Lua</span><span>C++</span><span>Go</span><span>Java</span><span>Rust</span></div></section><section className="panel endpoint-panel"><div className="panel-head"><div><h2>客户端授权接口</h2><p>Base URL · https://api.keypilot.cn</p></div><button className="button secondary compact">查看文档</button></div>{endpoints.map((endpoint) => <article className="endpoint" key={endpoint.path}><b className={endpoint.method === "GET" ? "get" : "post"}>{endpoint.method}</b><code>{endpoint.path}</code><div><strong>{endpoint.title}</strong><span>{endpoint.desc}</span></div><button>›</button></article>)}</section><section className="panel request-panel"><div className="panel-head"><div><h2>统一请求头</h2><p>任何语言均需携带相同的项目上下文</p></div><button className="link-button" onClick={onCopy}>复制示例</button></div><pre>{`X-Project-Id: ${project.id}\nX-Environment-Id: env_production\nX-App-Id: app_windows_wpf\nX-Client-Version: 2.4.0\nX-Timestamp: 1787800000\nX-Nonce: 8f3c...91ad\nX-Key-Id: device-key-v1\nX-Signature: MEUCIQ...`}</pre></section></div>;
+  return <div className="api-layout"><section className="panel api-intro"><div className="api-tag">API v1 · 稳定</div><h2>用同一种协议，接入任何语言</h2><p>所有客户端使用 HTTPS + JSON。Project ID、App ID、时间戳、随机数与设备签名共同确定请求身份。</p><div className="api-project"><span>当前 Project ID</span><code>{project.id}</code><button onClick={onCopy}>复制</button><span>默认 App ID</span><code>{project.appId || "创建客户端后生成"}</code><button onClick={onCopy}>复制</button></div><div className="language-list"><span>C#</span><span>Lua</span><span>C++</span><span>Go</span><span>Java</span><span>Rust</span></div></section><section className="panel endpoint-panel"><div className="panel-head"><div><h2>客户端授权接口</h2><p>Base URL · /api/v1</p></div><button className="button secondary compact">查看文档</button></div>{endpoints.map((endpoint) => <article className="endpoint" key={endpoint.path}><b className={endpoint.method === "GET" ? "get" : "post"}>{endpoint.method}</b><code>{endpoint.path}</code><div><strong>{endpoint.title}</strong><span>{endpoint.desc}</span></div><button>›</button></article>)}</section><section className="panel request-panel"><div className="panel-head"><div><h2>统一请求字段</h2><p>任何语言均需携带相同的项目上下文</p></div><button className="link-button" onClick={onCopy}>复制示例</button></div><pre>{`project_id: ${project.id}\napp_id: ${project.appId || "app_id"}\nclient_version: 2.4.0\ntimestamp: 1787800000\nnonce: 8f3c...91ad\nkey_id: device-key-v1\nsignature: MEUCIQ...`}</pre></section></div>;
 }
 
-function SecurityView() {
-  return <div className="security-view"><section className="security-hero"><div><span className="eyebrow">SECURITY CENTER</span><h2>风险可见，授权可控</h2><p>近24小时自动检查了 18,642 次授权请求，已阻断 23 次高风险行为。</p></div><div className="shield-visual"><span>92</span><small>安全分</small></div></section><section className="panel"><div className="panel-head"><div><h2>最近安全事件</h2><p>按照风险等级自动执行对应处置策略</p></div><button className="button secondary compact">配置规则</button></div><div className="event-list">{securityEvents.map((event) => <article key={event.title}><StatusBadge status={event.level} /><div><strong>{event.title}</strong><span>{event.meta}</span></div><time>{event.time}</time><b>{event.action}</b><button className="more-button">•••</button></article>)}</div></section></div>;
+function SecurityView({ rows }: { rows: SecurityRow[] }) {
+  return <div className="security-view"><section className="security-hero"><div><span className="eyebrow">SECURITY CENTER</span><h2>风险可见，授权可控</h2><p>设备签名、随机数防重放和授权状态在每次请求中交叉验证。</p></div><div className="shield-visual"><span>92</span><small>安全分</small></div></section><section className="panel"><div className="panel-head"><div><h2>最近安全事件</h2><p>按照风险等级自动执行对应处置策略</p></div><button className="button secondary compact">配置规则</button></div><div className="event-list">{rows.map((event) => <article key={event.id ?? event.title}><StatusBadge status={event.level} /><div><strong>{event.title}</strong><span>{event.meta}</span></div><time>{event.time}</time><b>{event.action}</b><button className="more-button">•••</button></article>)}</div>{!rows.length && <div className="empty-state"><span>◇</span><strong>暂无安全事件</strong><small>当前项目运行平稳</small></div>}</section></div>;
 }
 
-function SettingsView({ onSave }: { onSave: () => void }) {
-  return <div className="settings-layout"><aside className="settings-nav"><button className="active">通用设置</button><button>授权策略</button><button>管理员安全</button><button>通知与 Webhook</button><button>数据与备份</button></aside><section className="panel settings-form"><h2>平台通用设置</h2><p>这些设置会作为新项目的默认值，已有项目不会自动覆盖。</p><label>平台名称<input defaultValue="KeyPilot 授权中心" /></label><div className="form-grid"><label>默认心跳间隔<select defaultValue="3"><option value="3">3 分钟</option><option value="5">5 分钟</option></select></label><label>默认授权租约<select defaultValue="12"><option value="12">12 小时</option><option value="24">24 小时</option></select></label></div><label className="toggle-row"><span><strong>新项目默认启用防重放</strong><small>校验时间戳、随机数与请求序号</small></span><input type="checkbox" defaultChecked /></label><label className="toggle-row"><span><strong>高风险行为自动冻结</strong><small>达到风险阈值后停止签发新租约</small></span><input type="checkbox" defaultChecked /></label><label className="toggle-row"><span><strong>管理员敏感操作二次确认</strong><small>导出卡密、轮换密钥和删除项目时验证</small></span><input type="checkbox" defaultChecked /></label><div className="settings-actions"><button className="button primary" onClick={onSave}>保存设置</button></div></section></div>;
+function licenseStatus(value: string): LicenseRow["status"] { return value === "active" ? "已激活" : value === "frozen" || value === "revoked" ? "已冻结" : value === "expired" ? "即将到期" : "未激活"; }
+function actionText(value: string) { return value === "blocked" ? "已阻断" : value === "frozen" ? "已冻结" : value === "review" ? "待确认" : "观察中"; }
+function formatExpiry(expires: unknown, uses: unknown) { if (uses !== null && uses !== undefined) return `剩余 ${Number(uses).toLocaleString()} 次`; if (!expires) return "激活后开始计时"; return new Date(String(expires)).toLocaleDateString("zh-CN"); }
+function relativeTime(value: string) { const diff = Math.max(0, Date.now() - new Date(value).getTime()); if (diff < 60000) return "刚刚"; if (diff < 3600000) return `${Math.floor(diff / 60000)} 分钟前`; if (diff < 86400000) return `${Math.floor(diff / 3600000)} 小时前`; return `${Math.floor(diff / 86400000)} 天前`; }
+function maskClientCode(code: string) { const parts = code.split("-"); return parts.length >= 4 ? `${parts[0]}-${parts[1]}-••••-${parts.at(-1)}` : code; }
+function downloadCodes(codes: string[], filename: string) { const blob = new Blob([codes.join("\n")], { type: "text/plain;charset=utf-8" }); const url = URL.createObjectURL(blob); const anchor = document.createElement("a"); anchor.href = url; anchor.download = filename; anchor.click(); URL.revokeObjectURL(url); }
+function downloadLicenseReport(rows: LicenseRow[], filename: string) { const escape = (value: string) => `"${value.replaceAll('"', '""')}"`; const csv = `\ufeff${["卡密", "项目", "套餐", "设备", "有效期", "状态"].map(escape).join(",")}\n${rows.map((row) => [row.code, row.project, row.plan, row.device, row.expires, row.status].map(escape).join(",")).join("\n")}`; const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" })); const anchor = document.createElement("a"); anchor.href = url; anchor.download = filename; anchor.click(); URL.revokeObjectURL(url); }
+
+function SettingsView({ projectId, onSaved }: { projectId: string; onSaved: (message: string) => void }) {
+  async function save(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    try {
+      const response = await fetch("/api/admin/settings", { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({
+        project_id: projectId, heartbeat_seconds: Number(form.get("heartbeat")), lease_hours: Number(form.get("lease")), offline_grace_hours: Number(form.get("offline")), max_devices: Number(form.get("devices")), replay_protection: form.get("replay") === "on", auto_freeze_risk: form.get("freeze") === "on",
+      }) });
+      const body = await response.json();
+      if (!response.ok) throw new Error(body.message || "设置保存失败");
+      onSaved("项目授权策略已保存并立即生效");
+    } catch (error) { onSaved(error instanceof Error ? error.message : "设置保存失败"); }
+  }
+  return <div className="settings-layout"><aside className="settings-nav"><button className="active">授权策略</button><button>管理员安全</button><button>通知与 Webhook</button><button>数据与备份</button></aside><form className="panel settings-form" onSubmit={save}><h2>项目授权策略</h2><p>保存后会在下一次激活或心跳续签时生效。</p><div className="form-grid"><label>心跳间隔<select name="heartbeat" defaultValue="180"><option value="60">1 分钟</option><option value="180">3 分钟</option><option value="300">5 分钟</option></select></label><label>授权租约<select name="lease" defaultValue="12"><option value="6">6 小时</option><option value="12">12 小时</option><option value="24">24 小时</option></select></label></div><div className="form-grid"><label>最大离线时间<select name="offline" defaultValue="24"><option value="0">必须在线</option><option value="12">12 小时</option><option value="24">24 小时</option><option value="72">72 小时</option></select></label><label>默认设备上限<input name="devices" type="number" min="1" max="20" defaultValue="1" /></label></div><label className="toggle-row"><span><strong>启用防重放</strong><small>校验时间戳、随机数与一次性挑战</small></span><input name="replay" type="checkbox" defaultChecked /></label><label className="toggle-row"><span><strong>高风险行为自动冻结</strong><small>达到风险阈值后停止签发新租约</small></span><input name="freeze" type="checkbox" defaultChecked /></label><label className="toggle-row"><span><strong>管理员敏感操作二次确认</strong><small>导出卡密、轮换密钥和删除项目时验证</small></span><input type="checkbox" defaultChecked /></label><div className="settings-actions"><button className="button primary">保存设置</button></div></form></div>;
 }

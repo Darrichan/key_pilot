@@ -1,0 +1,84 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+const baseUrl = process.env.KEYPILOT_TEST_URL ?? "http://localhost:3000";
+
+test("project, card, activation and anti-replay flow", async () => {
+  const suffix = Date.now().toString(36).toUpperCase();
+  const projectResponse = await json("/api/admin/projects", {
+    method: "POST",
+    body: { name: `API测试-${suffix}`, code: `TEST-${suffix}`, environment: "testing" },
+  });
+  assert.equal(projectResponse.status, 201);
+  const { project, app_id: appId } = projectResponse.body;
+
+  const batchResponse = await json("/api/admin/licenses/generate", {
+    method: "POST",
+    body: { project_id: project.id, amount: 2, prefix: "TEST" },
+  });
+  assert.equal(batchResponse.status, 201);
+  assert.equal(batchResponse.body.codes.length, 2);
+
+  const installationId = `install-${crypto.randomUUID()}`;
+  const keyPair = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
+  const publicKey = await crypto.subtle.exportKey("jwk", keyPair.publicKey);
+  const challenge = await json("/api/v1/session/challenge", { method: "POST", body: { project_id: project.id, app_id: appId, installation_id: installationId } });
+  assert.equal(challenge.status, 200);
+  const timestamp = Math.floor(Date.now() / 1000);
+  const canonical = `${project.id}\n${appId}\n${installationId}\n${challenge.body.data.nonce}\n${timestamp}`;
+  const activationSignature = await sign(keyPair.privateKey, canonical);
+  const activation = await json("/api/v1/licenses/activate", {
+    method: "POST",
+    body: {
+      project_id: project.id, app_id: appId, card_code: batchResponse.body.codes[0], installation_id: installationId,
+      device_name: "API-Test-Windows", fingerprint_hash: "test-fingerprint", device_public_key: publicKey,
+      platform: "windows-wpf", os_version: "Windows 11", client_version: "1.0.0", timestamp,
+      nonce: challenge.body.data.nonce, signature: activationSignature,
+    },
+  });
+  assert.equal(activation.status, 200);
+  assert.equal(activation.body.code, "LICENSE_ACTIVE");
+  assert.ok(activation.body.data.lease);
+
+  const heartbeatTimestamp = Math.floor(Date.now() / 1000);
+  const heartbeatNonce = base64url(crypto.getRandomValues(new Uint8Array(24)));
+  const heartbeatSignature = await sign(keyPair.privateKey, `${activation.body.data.session_id}\n${heartbeatTimestamp}\n${heartbeatNonce}`);
+  const heartbeatBody = { project_id: project.id, session_id: activation.body.data.session_id, timestamp: heartbeatTimestamp, nonce: heartbeatNonce, signature: heartbeatSignature };
+  const heartbeat = await json("/api/v1/session/heartbeat", { method: "POST", body: heartbeatBody });
+  assert.equal(heartbeat.status, 200);
+  assert.equal(heartbeat.body.code, "HEARTBEAT_OK");
+
+  const replay = await json("/api/v1/session/heartbeat", { method: "POST", body: heartbeatBody });
+  assert.equal(replay.status, 409);
+  assert.equal(replay.body.code, "REQUEST_REPLAYED");
+
+  const freeze = await json("/api/admin/licenses/action", { method: "POST", body: { license_id: batchResponse.body.licenses[0].id, action: "freeze" } });
+  assert.equal(freeze.status, 200);
+  const revokedTimestamp = Math.floor(Date.now() / 1000);
+  const revokedNonce = base64url(crypto.getRandomValues(new Uint8Array(24)));
+  const revokedSignature = await sign(keyPair.privateKey, `${activation.body.data.session_id}\n${revokedTimestamp}\n${revokedNonce}`);
+  const revokedHeartbeat = await json("/api/v1/session/heartbeat", { method: "POST", body: { project_id: project.id, session_id: activation.body.data.session_id, timestamp: revokedTimestamp, nonce: revokedNonce, signature: revokedSignature } });
+  assert.equal(revokedHeartbeat.status, 403);
+  assert.equal(revokedHeartbeat.body.code, "SESSION_REVOKED");
+
+  const settings = await json("/api/admin/settings", { method: "PUT", body: { project_id: project.id, heartbeat_seconds: 120, lease_hours: 6, offline_grace_hours: 12, max_devices: 2, replay_protection: true, auto_freeze_risk: true } });
+  assert.equal(settings.status, 200);
+});
+
+async function json(path, options) {
+  const response = await fetch(`${baseUrl}${path}`, {
+    method: options.method,
+    headers: { "content-type": "application/json" },
+    body: options.body ? JSON.stringify(options.body) : undefined,
+  });
+  return { status: response.status, body: await response.json() };
+}
+
+async function sign(privateKey, message) {
+  const signature = await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, privateKey, new TextEncoder().encode(message));
+  return base64url(new Uint8Array(signature));
+}
+
+function base64url(bytes) {
+  return Buffer.from(bytes).toString("base64url");
+}

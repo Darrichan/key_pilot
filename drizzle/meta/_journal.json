@@ -1,5 +1,27 @@
 {
   "version": "7",
   "dialect": "sqlite",
-  "entries": []
+  "entries": [
+    {
+      "idx": 0,
+      "version": "6",
+      "when": 1787808132829,
+      "tag": "0000_bitter_shen",
+      "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "6",
+      "when": 1787808958777,
+      "tag": "0001_cute_bromley",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "6",
+      "when": 1787809341989,
+      "tag": "0002_daffy_thundra",
+      "breakpoints": true
+    }
+  ]
 }
