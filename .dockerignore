@@ -1,0 +1,11 @@
+.git
+.next
+.vinext
+.wrangler
+dist
+node_modules
+npm-debug.log*
+outputs
+work
+*.tsbuildinfo
+
