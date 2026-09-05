@@ -44,6 +44,8 @@ test("ships product metadata and removes temporary preview assets", async () => 
   ]);
   assert.match(page, /api\/admin\/bootstrap/);
   assert.match(page, /mobile-drawer/);
+  assert.match(page, /永久删除项目/);
+  assert.match(page, /confirmation_code/);
   assert.match(page, /查看接入文档/);
   assert.match(page, /请求示例/);
   assert.match(page, /成功返回/);

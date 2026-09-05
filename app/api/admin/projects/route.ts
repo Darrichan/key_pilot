@@ -1,5 +1,5 @@
 import { ApiError, jsonError, requireAdmin, requireProjectRole } from "@/lib/auth";
-import { audit, database, id, now } from "@/lib/database";
+import { audit, database, first, id, now } from "@/lib/database";
 
 export const dynamic = "force-dynamic";
 
@@ -36,5 +36,38 @@ export async function PUT(request: Request) {
     if (body.status === "disabled" || body.status === "archived") await database().prepare("UPDATE sessions SET status = 'revoked' WHERE project_id = ?").bind(body.project_id).run();
     await audit(user.userId, body.project_id, "project.update", "project", body.project_id, body as Record<string, unknown>);
     return Response.json({ ok: true });
+  } catch (error) { return jsonError(error); }
+}
+
+export async function DELETE(request: Request) {
+  try {
+    const user = await requireAdmin(request);
+    const body = await request.json() as { project_id?: string; confirmation_code?: string };
+    if (!body.project_id) throw new ApiError(400, "PROJECT_REQUIRED", "缺少项目ID");
+    const project = await first<{ id: string; owner_user_id: string; name: string; code: string }>("SELECT id, owner_user_id, name, code FROM projects WHERE id = ?", body.project_id);
+    if (!project) throw new ApiError(404, "PROJECT_NOT_FOUND", "项目不存在");
+    if (project.owner_user_id !== user.userId) throw new ApiError(403, "OWNER_REQUIRED", "只有项目所有者可以删除项目");
+    if (body.confirmation_code?.trim().toUpperCase() !== project.code) throw new ApiError(400, "CONFIRMATION_MISMATCH", "请输入正确的项目编码确认删除");
+    const owned = await first<{ count: number }>("SELECT COUNT(*) AS count FROM projects WHERE owner_user_id = ?", user.userId);
+    if (Number(owned?.count ?? 0) <= 1) throw new ApiError(409, "LAST_PROJECT_REQUIRED", "至少需要保留一个项目");
+
+    const projectId = project.id;
+    await database().batch([
+      database().prepare("DELETE FROM sessions WHERE project_id = ?").bind(projectId),
+      database().prepare("DELETE FROM request_nonces WHERE project_id = ?").bind(projectId),
+      database().prepare("DELETE FROM challenges WHERE project_id = ?").bind(projectId),
+      database().prepare("DELETE FROM security_events WHERE project_id = ?").bind(projectId),
+      database().prepare("DELETE FROM devices WHERE project_id = ?").bind(projectId),
+      database().prepare("DELETE FROM licenses WHERE project_id = ?").bind(projectId),
+      database().prepare("DELETE FROM license_batches WHERE project_id = ?").bind(projectId),
+      database().prepare("DELETE FROM plans WHERE project_id = ?").bind(projectId),
+      database().prepare("DELETE FROM apps WHERE project_id = ?").bind(projectId),
+      database().prepare("DELETE FROM project_settings WHERE project_id = ?").bind(projectId),
+      database().prepare("DELETE FROM project_members WHERE project_id = ?").bind(projectId),
+      database().prepare("DELETE FROM audit_logs WHERE project_id = ?").bind(projectId),
+      database().prepare("DELETE FROM projects WHERE id = ? AND owner_user_id = ?").bind(projectId, user.userId),
+    ]);
+    await audit(user.userId, null, "project.delete", "project", projectId, { name: project.name, code: project.code });
+    return Response.json({ ok: true, deleted: { id: projectId, name: project.name, code: project.code } });
   } catch (error) { return jsonError(error); }
 }

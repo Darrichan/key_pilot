@@ -66,6 +66,12 @@ test("project, card, activation and anti-replay flow", async () => {
 
   const settings = await json("/api/admin/settings", { method: "PUT", body: { project_id: project.id, heartbeat_seconds: 120, lease_hours: 6, offline_grace_hours: 12, max_devices: 2, replay_protection: true, auto_freeze_risk: true } });
   assert.equal(settings.status, 200);
+
+  const deletion = await json("/api/admin/projects", { method: "DELETE", body: { project_id: project.id, confirmation_code: project.code } });
+  assert.equal(deletion.status, 200);
+  assert.equal(deletion.body.deleted.id, project.id);
+  const deletedProjectChallenge = await json("/api/v1/session/challenge", { method: "POST", body: { project_id: project.id, app_id: appId, installation_id: `${installationId}-deleted` } });
+  assert.equal(deletedProjectChallenge.status, 404);
 });
 
 async function json(path, options) {

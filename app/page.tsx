@@ -117,6 +117,8 @@ export default function Home() {
   const [licenses, setLicenses] = useState(initialLicenses);
   const [mobileMenu, setMobileMenu] = useState(false);
   const [modal, setModal] = useState<"project" | "batch" | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<Project | null>(null);
+  const [deleteConfirmation, setDeleteConfirmation] = useState("");
   const [toast, setToast] = useState("");
   const [query, setQuery] = useState("");
   const [licenseFilter, setLicenseFilter] = useState("全部");
@@ -244,6 +246,23 @@ export default function Home() {
     } catch (error) { showToast(error instanceof Error ? error.message : "设备操作失败"); }
   }
 
+  async function deleteProject(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!deleteTarget) return;
+    try {
+      const response = await fetch("/api/admin/projects", { method: "DELETE", headers: { "content-type": "application/json" }, body: JSON.stringify({ project_id: deleteTarget.id, confirmation_code: deleteConfirmation }) });
+      const body = await response.json();
+      if (!response.ok) throw new Error(body.message || "删除项目失败");
+      const remaining = projects.filter((item) => item.id !== deleteTarget.id);
+      setProjects(remaining);
+      if (projectId === deleteTarget.id && remaining.length) setProjectId(remaining[0].id);
+      setLicenses((items) => items.filter((item) => item.project !== deleteTarget.name));
+      setDeviceRows((items) => items.filter((item) => item.project !== deleteTarget.name));
+      setEventRows((items) => items.filter((item) => !item.meta.includes(deleteTarget.name)));
+      setDeleteTarget(null); setDeleteConfirmation(""); showToast(`项目「${deleteTarget.name}」已删除`);
+    } catch (error) { showToast(error instanceof Error ? error.message : "删除项目失败"); }
+  }
+
   async function logout() {
     try {
       const response = await fetch("/api/auth/logout", { method: "POST" });
@@ -325,7 +344,7 @@ export default function Home() {
           </section>
 
           {activeNav === "overview" && <Overview onNavigate={switchNav} metrics={metrics} rows={filteredLicenses} />}
-          {activeNav === "projects" && <ProjectsView projects={projects} onCreate={() => setModal("project")} onSelect={(id) => { setProjectId(id); setActiveNav("overview"); }} />}
+          {activeNav === "projects" && <ProjectsView projects={projects} onCreate={() => setModal("project")} onSelect={(id) => { setProjectId(id); setActiveNav("overview"); }} onDelete={(project) => { setDeleteTarget(project); setDeleteConfirmation(""); }} />}
           {activeNav === "licenses" && <LicensesView rows={filteredLicenses} filter={licenseFilter} setFilter={setLicenseFilter} onGenerate={() => setModal("batch")} onAction={changeLicense} />}
           {activeNav === "devices" && <DevicesView rows={currentDevices} onAction={changeDevice} />}
           {activeNav === "openapi" && <OpenApiView project={currentProject} onCopy={() => showToast("内容已复制")}/>}
@@ -350,6 +369,13 @@ export default function Home() {
             <label className="check-row"><input type="checkbox" defaultChecked /> 生成完成后仅显示一次完整卡密</label>
             <div className="modal-actions"><button type="button" className="button secondary" onClick={() => setModal(null)}>取消</button><button className="button primary">安全生成</button></div>
           </form>}
+        </div>
+      </div>}
+      {deleteTarget && <div className="modal-layer" role="presentation" onMouseDown={(event) => event.currentTarget === event.target && setDeleteTarget(null)}>
+        <div className="modal-card delete-project-modal" role="dialog" aria-modal="true" aria-labelledby="delete-project-title">
+          <div className="modal-head"><div><span className="eyebrow">DANGER ZONE</span><h2 id="delete-project-title">删除项目</h2></div><button onClick={() => setDeleteTarget(null)} aria-label="关闭">×</button></div>
+          <div className="delete-warning"><span>!</span><div><strong>此操作无法撤销</strong><p>将永久删除「{deleteTarget.name}」及其客户端、套餐、{deleteTarget.licenses.toLocaleString()} 条授权、设备和会话数据。</p></div></div>
+          <form onSubmit={deleteProject}><label>请输入项目编码 <code>{deleteTarget.code}</code> 确认<input value={deleteConfirmation} onChange={(event) => setDeleteConfirmation(event.target.value.toUpperCase())} autoComplete="off" spellCheck={false} required autoFocus placeholder={deleteTarget.code} /></label><div className="modal-actions"><button type="button" className="button secondary" onClick={() => setDeleteTarget(null)}>取消</button><button className="button danger" disabled={deleteConfirmation !== deleteTarget.code}>永久删除项目</button></div></form>
         </div>
       </div>}
       {toast && <div className="toast"><span>✓</span>{toast}</div>}
@@ -392,13 +418,13 @@ function Overview({ onNavigate, metrics, rows }: { onNavigate: (key: NavKey) => 
   </>;
 }
 
-function ProjectsView({ projects, onCreate, onSelect }: { projects: Project[]; onCreate: () => void; onSelect: (id: string) => void }) {
+function ProjectsView({ projects, onCreate, onSelect, onDelete }: { projects: Project[]; onCreate: () => void; onSelect: (id: string) => void; onDelete: (project: Project) => void }) {
   return <section className="project-grid">
     {projects.map((project) => <article className="project-card" key={project.id}>
       <div className="project-card-top"><span className="project-monogram" style={{ background: project.color }}>{project.name.slice(0, 1)}</span><StatusBadge status={project.status} /></div>
       <h2>{project.name}</h2><code>{project.id}</code>
       <div className="project-stats"><span><strong>{project.apps}</strong>客户端</span><span><strong>{project.licenses.toLocaleString()}</strong>授权</span></div>
-      <div className="project-meta"><span>{project.code}</span><button onClick={() => onSelect(project.id)}>进入项目 →</button></div>
+      <div className="project-meta"><span>{project.code}</span><div className="project-actions"><button className="delete-project-button" onClick={() => onDelete(project)}>删除</button><button onClick={() => onSelect(project.id)}>进入项目 →</button></div></div>
     </article>)}
     <button className="project-card add-project" onClick={onCreate}><span>＋</span><strong>创建新项目</strong><small>建立独立的授权与风控空间</small></button>
   </section>;
