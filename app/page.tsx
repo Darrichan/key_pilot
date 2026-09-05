@@ -22,6 +22,7 @@ type LicenseRow = {
   plan: string;
   device: string;
   expires: string;
+  activatedAt?: string;
   status: "已激活" | "未激活" | "即将到期" | "已冻结";
 };
 
@@ -126,7 +127,7 @@ export default function Home() {
     }));
     const nextLicenses: LicenseRow[] = body.licenses.map((item: Record<string, unknown>) => ({
       id: String(item.id), code: String(item.code), project: String(item.project), plan: String(item.plan), device: String(item.device),
-      expires: formatExpiry(item.expires, item.remaining_uses), status: licenseStatus(String(item.status)),
+      expires: formatExpiry(item.expires, item.remaining_uses), activatedAt: item.activated_at ? String(item.activated_at) : undefined, status: licenseStatus(String(item.status)),
     }));
     const nextDevices: DeviceRow[] = body.devices.map((item: Record<string, unknown>) => ({
       id: String(item.id), name: String(item.name), owner: String(item.installation_id), project: String(item.project),
@@ -441,7 +442,7 @@ function Overview({ onNavigate, metrics, rows }: { onNavigate: (key: NavKey) => 
     <section className="panel recent-panel">
       <div className="panel-head"><div><h2>最近激活</h2><p>来自不同项目的最新授权记录</p></div><button className="link-button" onClick={() => onNavigate("licenses")}>管理全部卡密</button></div>
       <div className="table-scroll"><table><thead><tr><th>卡密</th><th>项目 / 套餐</th><th>设备</th><th>激活时间</th><th>状态</th></tr></thead><tbody>
-        {rows.slice(0, 4).map((row, index) => <tr key={row.id ?? row.code}><td><code>{row.code}</code></td><td><strong>{row.project}</strong><small>{row.plan}</small></td><td>{row.device}</td><td>{index === 0 ? "刚刚" : `${index * 7} 分钟前`}</td><td><StatusBadge status={row.status} /></td></tr>)}
+        {rows.slice(0, 4).map((row) => <tr key={row.id ?? row.code}><td><code>{row.code}</code></td><td><strong>{row.project}</strong><small>{row.plan}</small></td><td>{row.device}</td><td>{row.activatedAt ? relativeTime(row.activatedAt) : "尚未激活"}</td><td><StatusBadge status={row.status} /></td></tr>)}
       </tbody></table></div>
     </section>
   </>;
@@ -475,12 +476,12 @@ function LicensesView({ rows, filter, setFilter, onGenerate, onAction }: { rows:
       {rows.map((row) => <tr key={row.id ?? row.code}><td><input type="checkbox" aria-label={`选择 ${row.code}`} /></td><td><code>{row.code}</code></td><td>{row.project}</td><td>{row.plan}</td><td>{row.device}</td><td>{row.expires}</td><td><StatusBadge status={row.status} /></td><td><div className="row-actions"><button onClick={() => onAction(row, row.status === "已冻结" ? "unfreeze" : "freeze")}>{row.status === "已冻结" ? "解冻" : "冻结"}</button><button className="danger-link" onClick={() => onAction(row, "revoke")}>作废</button></div></td></tr>)}
     </tbody></table></div>
     {!rows.length && <div className="empty-state"><span>⌕</span><strong>没有匹配的卡密</strong><small>换一个关键词或状态试试</small></div>}
-    <div className="pagination"><span>共 {rows.length} 条记录</span><div><button disabled>‹</button><button className="active">1</button><button>2</button><button>3</button><button>›</button></div></div>
+    <div className="pagination"><span>接口返回 {rows.length} 条记录</span></div>
   </section>;
 }
 
 function DevicesView({ rows, onAction }: { rows: DeviceRow[]; onAction: (row: DeviceRow, action: "block" | "unblock" | "unbind" | "logout") => void }) {
-  return <div className="split-layout"><section className="panel device-panel"><div className="panel-head"><div><h2>授权设备</h2><p>当前项目共有 {rows.length} 台已绑定设备</p></div><span className="live-indicator"><i />实时数据</span></div><div className="device-list">{rows.map((device) => <article key={device.id ?? device.name}><div className="device-icon">▣</div><div className="device-main"><strong>{device.name}</strong><span>{device.owner} · {device.project}</span></div><div className="device-os"><strong>{device.os}</strong><span>{device.seen}</span></div><StatusBadge status={device.risk} /><div className="row-actions"><button onClick={() => onAction(device, device.risk === "已封禁" ? "unblock" : "block")}>{device.risk === "已封禁" ? "解封" : "封禁"}</button><button className="danger-link" onClick={() => onAction(device, "unbind")}>解绑</button></div></article>)}</div>{!rows.length && <div className="empty-state"><span>▣</span><strong>暂无绑定设备</strong><small>客户端首次激活后会出现在这里</small></div>}</section><aside className="panel lease-card"><span className="eyebrow">LEASE POLICY</span><h2>授权租约策略</h2><p>短期租约让被冻结或被破解的客户端快速失效。</p><div className="lease-value"><strong>12</strong><span>小时<br/>默认租约</span></div><dl><div><dt>心跳间隔</dt><dd>3 分钟</dd></div><div><dt>最大离线</dt><dd>24 小时</dd></div><div><dt>单卡设备</dt><dd>1 台</dd></div></dl><button className="button secondary full">调整项目策略</button></aside></div>;
+  return <div className="split-layout"><section className="panel device-panel"><div className="panel-head"><div><h2>授权设备</h2><p>当前项目共有 {rows.length} 台已绑定设备</p></div><span className="live-indicator"><i />接口数据</span></div><div className="device-list">{rows.map((device) => <article key={device.id ?? device.name}><div className="device-icon">▣</div><div className="device-main"><strong>{device.name}</strong><span>{device.owner} · {device.project}</span></div><div className="device-os"><strong>{device.os}</strong><span>{device.seen}</span></div><StatusBadge status={device.risk} /><div className="row-actions"><button onClick={() => onAction(device, device.risk === "已封禁" ? "unblock" : "block")}>{device.risk === "已封禁" ? "解封" : "封禁"}</button><button className="danger-link" onClick={() => onAction(device, "unbind")}>解绑</button></div></article>)}</div>{!rows.length && <div className="empty-state"><span>▣</span><strong>暂无绑定设备</strong><small>客户端首次激活后会出现在这里</small></div>}</section><aside className="panel lease-card"><span className="eyebrow">LEASE POLICY</span><h2>授权租约策略</h2><p>短期租约让被冻结或被破解的客户端快速失效。</p><div className="lease-value"><strong>12</strong><span>小时<br/>默认租约</span></div><dl><div><dt>心跳间隔</dt><dd>3 分钟</dd></div><div><dt>最大离线</dt><dd>24 小时</dd></div><div><dt>单卡设备</dt><dd>1 台</dd></div></dl><button className="button secondary full">调整项目策略</button></aside></div>;
 }
 
 function OpenApiView({ project, onCopy }: { project: Project; onCopy: () => void }) {

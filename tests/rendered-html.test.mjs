@@ -45,6 +45,8 @@ test("ships product metadata and removes temporary preview assets", async () => 
   assert.match(page, /api\/admin\/bootstrap/);
   assert.match(page, /project-table/);
   assert.match(page, /正在获取卡密/);
+  assert.match(page, /activatedAt.*relativeTime/s);
+  assert.doesNotMatch(page, /<button disabled>‹/);
   assert.match(page, /pendingConfirmation/);
   assert.doesNotMatch(page, /window\.(confirm|alert|prompt)/);
   assert.doesNotMatch(page, /initialLicenses|initialProjects/);
