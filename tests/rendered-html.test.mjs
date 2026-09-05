@@ -4,29 +4,36 @@ import test from "node:test";
 
 const root = new URL("../", import.meta.url);
 
-async function render() {
+async function render(pathname = "/") {
   const workerUrl = new URL("../dist/server/index.js", import.meta.url);
   workerUrl.searchParams.set("test", `${process.pid}-${Date.now()}`);
   const { default: worker } = await import(workerUrl.href);
   return worker.fetch(
-    new Request("http://localhost/", { headers: { accept: "text/html" } }),
+    new Request(`http://localhost${pathname}`, { headers: { accept: "text/html" } }),
     { ASSETS: { fetch: async () => new Response("Not found", { status: 404 }) } },
     { waitUntil() {}, passThroughOnException() {} },
   );
 }
 
-test("server-renders the KeyPilot administration shell", async () => {
+test("server-renders a protected KeyPilot administration shell", async () => {
   const response = await render();
   assert.equal(response.status, 200);
   assert.match(response.headers.get("content-type") ?? "", /^text\/html\b/i);
   const html = await response.text();
   assert.match(html, /<title>KeyPilot 授权中心<\/title>/i);
   assert.match(html, /KeyPilot/);
-  assert.match(html, /项目中心/);
-  assert.match(html, /卡密管理/);
-  assert.match(html, /OpenAPI/);
-  assert.match(html, /安全中心/);
+  assert.match(html, /正在验证管理员会话/);
   assert.doesNotMatch(html, /codex-preview|react-loading-skeleton|Your site is taking shape/i);
+});
+
+test("server-renders the responsive administrator login page", async () => {
+  const response = await render("/login");
+  assert.equal(response.status, 200);
+  const html = await response.text();
+  assert.match(html, /欢迎回来/);
+  assert.match(html, /登录管理后台/);
+  assert.match(html, /HTTPS 安全连接/);
+  assert.match(html, /autocomplete="current-password"/i);
 });
 
 test("ships product metadata and removes temporary preview assets", async () => {

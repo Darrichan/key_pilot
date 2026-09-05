@@ -3,8 +3,10 @@ import { test } from "node:test";
 
 const baseUrl = process.env.KEYPILOT_TEST_URL ?? "http://localhost:3000";
 const adminAuth = process.env.KEYPILOT_ADMIN_AUTH;
+let adminCookie = "";
 
 test("project, card, activation and anti-replay flow", async () => {
+  await authenticateAdmin();
   const suffix = Date.now().toString(36).toUpperCase();
   const projectResponse = await json("/api/admin/projects", {
     method: "POST",
@@ -67,15 +69,29 @@ test("project, card, activation and anti-replay flow", async () => {
 });
 
 async function json(path, options) {
-  const authorization = path.startsWith("/api/admin/") && adminAuth
-    ? { authorization: `Basic ${Buffer.from(adminAuth).toString("base64")}` }
+  const adminHeaders = path.startsWith("/api/admin/") && adminCookie
+    ? { cookie: adminCookie, origin: baseUrl }
     : {};
   const response = await fetch(`${baseUrl}${path}`, {
     method: options.method,
-    headers: { "content-type": "application/json", ...authorization },
+    headers: { "content-type": "application/json", ...adminHeaders },
     body: options.body ? JSON.stringify(options.body) : undefined,
   });
   return { status: response.status, body: await response.json() };
+}
+
+async function authenticateAdmin() {
+  if (!adminAuth) return;
+  const separator = adminAuth.indexOf(":");
+  assert.ok(separator > 0, "KEYPILOT_ADMIN_AUTH must use username:password");
+  const response = await fetch(`${baseUrl}/api/auth/login`, {
+    method: "POST",
+    headers: { "content-type": "application/json", origin: baseUrl },
+    body: JSON.stringify({ username: adminAuth.slice(0, separator), password: adminAuth.slice(separator + 1) }),
+  });
+  assert.equal(response.status, 200);
+  adminCookie = (response.headers.get("set-cookie") ?? "").split(";")[0];
+  assert.match(adminCookie, /^keypilot_admin_session=/);
 }
 
 async function sign(privateKey, message) {

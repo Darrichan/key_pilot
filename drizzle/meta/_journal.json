@@ -22,6 +22,13 @@
       "when": 1787809341989,
       "tag": "0002_daffy_thundra",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "6",
+      "when": 1788648447771,
+      "tag": "0003_mushy_leo",
+      "breakpoints": true
     }
   ]
 }

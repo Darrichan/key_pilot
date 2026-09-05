@@ -1,4 +1,5 @@
 import { all, ensureDatabase, first } from "./database";
+import { adminFromSession, assertSameOrigin } from "./admin-auth";
 
 export type AdminContext = { userId: string; email: string; displayName: string };
 
@@ -7,6 +8,12 @@ export async function requireAdmin(request: Request): Promise<AdminContext> {
   const userId = request.headers.get("oai-authenticated-user-id");
   const email = request.headers.get("oai-authenticated-user-email");
   if (userId && email) return { userId, email, displayName: decodeName(request) ?? email };
+
+  const sessionAdmin = await adminFromSession(request);
+  if (sessionAdmin) {
+    try { assertSameOrigin(request); } catch { throw new ApiError(403, "INVALID_ORIGIN", "请求来源校验失败"); }
+    return { userId: sessionAdmin.id, email: `${sessionAdmin.username}@keypilot.local`, displayName: sessionAdmin.display_name };
+  }
 
   const url = new URL(request.url);
   if (url.hostname === "localhost" || url.hostname === "127.0.0.1") {

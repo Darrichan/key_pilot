@@ -185,3 +185,29 @@ export const rateLimits = sqliteTable("rate_limits", {
   hits: integer("hits").notNull().default(1),
   expiresAt: text("expires_at").notNull(),
 });
+
+export const adminAccounts = sqliteTable("admin_accounts", {
+  id: text("id").primaryKey(),
+  username: text("username").notNull(),
+  passwordHash: text("password_hash").notNull(),
+  passwordSalt: text("password_salt").notNull(),
+  passwordIterations: integer("password_iterations").notNull(),
+  displayName: text("display_name").notNull().default("超级管理员"),
+  status: text("status").notNull().default("active"),
+  lastLoginAt: text("last_login_at"),
+  ...timestamps,
+}, (table) => [uniqueIndex("idx_admin_accounts_username").on(table.username)]);
+
+export const adminSessions = sqliteTable("admin_sessions", {
+  id: text("id").primaryKey(),
+  adminId: text("admin_id").notNull(),
+  tokenHash: text("token_hash").notNull(),
+  expiresAt: text("expires_at").notNull(),
+  ipAddress: text("ip_address"),
+  userAgent: text("user_agent"),
+  createdAt: text("created_at").notNull(),
+  lastSeenAt: text("last_seen_at").notNull(),
+}, (table) => [
+  uniqueIndex("idx_admin_sessions_token_hash").on(table.tokenHash),
+  index("idx_admin_sessions_admin_expiry").on(table.adminId, table.expiresAt),
+]);

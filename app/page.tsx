@@ -110,6 +110,9 @@ export default function Home() {
   const [eventRows, setEventRows] = useState<SecurityRow[]>(securityEvents);
   const [metrics, setMetrics] = useState<MetricValues>({ activeLicenses: 0, todayActivations: 0, onlineDevices: 0, riskBlocks: 0 });
   const [loading, setLoading] = useState(true);
+  const [authReady, setAuthReady] = useState(false);
+  const [loadError, setLoadError] = useState("");
+  const [adminUser, setAdminUser] = useState({ displayName: "超级管理员", email: "admin@keypilot.local" });
   const currentProject = projects.find((project) => project.id === projectId) ?? projects[0];
   const [title, subtitle] = pageTitles[activeNav];
 
@@ -126,11 +129,15 @@ export default function Home() {
     fetch("/api/admin/bootstrap", { cache: "no-store" })
       .then(async (response) => {
         const body = await response.json();
+        if (response.status === 401) {
+          window.location.replace(`/login?return_to=${encodeURIComponent(window.location.pathname + window.location.search)}`);
+          return null;
+        }
         if (!response.ok) throw new Error(body.message || "无法读取后台数据");
         return body;
       })
       .then((body) => {
-        if (!alive) return;
+        if (!alive || !body) return;
         const nextProjects: Project[] = body.projects.map((project: Record<string, unknown>) => ({
           id: String(project.id), name: String(project.name), code: String(project.code), apps: Number(project.apps), licenses: Number(project.licenses),
           status: project.environment === "testing" ? "测试中" : project.status === "active" ? "运行中" : "测试中", color: String(project.color), appId: String(project.default_app_id || ""),
@@ -151,8 +158,10 @@ export default function Home() {
         if (nextProjects.length) setProjectId((existing) => nextProjects.some((item) => item.id === existing) ? existing : nextProjects[0].id);
         setLicenses(nextLicenses); setDeviceRows(nextDevices); setEventRows(nextEvents);
         setMetrics({ activeLicenses: Number(body.metrics?.active_licenses ?? 0), todayActivations: Number(body.metrics?.today_activations ?? 0), onlineDevices: Number(body.metrics?.online_devices ?? 0), riskBlocks: Number(body.metrics?.risk_blocks ?? 0) });
+        setAdminUser({ displayName: String(body.user?.displayName || "超级管理员"), email: String(body.user?.email || "admin@keypilot.local") });
+        setAuthReady(true);
       })
-      .catch((error) => showToast(error instanceof Error ? error.message : "后台数据加载失败"))
+      .catch((error) => setLoadError(error instanceof Error ? error.message : "后台数据加载失败"))
       .finally(() => alive && setLoading(false));
     return () => { alive = false; };
   }, []);
@@ -221,6 +230,18 @@ export default function Home() {
     } catch (error) { showToast(error instanceof Error ? error.message : "设备操作失败"); }
   }
 
+  async function logout() {
+    try {
+      const response = await fetch("/api/auth/logout", { method: "POST" });
+      if (!response.ok) throw new Error("退出失败");
+      window.location.replace("/login");
+    } catch (error) { showToast(error instanceof Error ? error.message : "退出失败"); }
+  }
+
+  if (!authReady) {
+    return <main className="auth-state"><div className="auth-state-card"><div className="brand-mark"><span>K</span></div>{loading ? <><span className="auth-spinner"/><strong>正在验证管理员会话</strong><small>请稍候…</small></> : <><strong>后台暂时无法加载</strong><small>{loadError}</small><button onClick={() => window.location.reload()}>重新尝试</button></>}</div></main>;
+  }
+
   const navigation = (
     <>
       <div className="brand">
@@ -248,8 +269,8 @@ export default function Home() {
       </div>
       <div className="profile">
         <div className="avatar">管</div>
-        <div><strong>超级管理员</strong><small>admin@keypilot.cn</small></div>
-        <button aria-label="打开账户菜单">•••</button>
+        <div><strong>{adminUser.displayName}</strong><small>{adminUser.email}</small></div>
+        <button className="logout-button" onClick={logout} aria-label="退出登录" title="退出登录">退出</button>
       </div>
     </>
   );

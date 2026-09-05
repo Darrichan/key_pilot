@@ -9,6 +9,7 @@ services:
       - "127.0.0.1:3100:3000"
     volumes:
       - ./data:/data
+      - ./secrets/.dev.vars:/app/.dev.vars:ro
     healthcheck:
       test:
         - CMD
@@ -19,4 +20,3 @@ services:
       timeout: 5s
       retries: 5
       start_period: 30s
-

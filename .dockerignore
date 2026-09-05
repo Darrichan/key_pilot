@@ -8,4 +8,5 @@ npm-debug.log*
 outputs
 work
 *.tsbuildinfo
-
+deploy/data
+deploy/secrets
