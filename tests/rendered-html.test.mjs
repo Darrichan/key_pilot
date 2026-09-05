@@ -44,6 +44,11 @@ test("ships product metadata and removes temporary preview assets", async () => 
   ]);
   assert.match(page, /api\/admin\/bootstrap/);
   assert.match(page, /mobile-drawer/);
+  assert.match(page, /查看接入文档/);
+  assert.match(page, /请求示例/);
+  assert.match(page, /成功返回/);
+  assert.match(page, /失败返回/);
+  assert.match(page, /C#.*cURL.*JavaScript.*Lua/s);
   assert.match(layout, /KeyPilot 授权中心/);
   assert.match(layout, /\/og\.png/);
   assert.doesNotMatch(packageJson, /react-loading-skeleton/);

@@ -67,12 +67,26 @@ const securityEvents = [
   { level: "低", title: "设备指纹发生轻微变化", meta: "Lua 工具箱 · VM-LAB-03", time: "3 小时前", action: "观察中" },
 ];
 
-const endpoints = [
-  { method: "POST", path: "/v1/licenses/activate", title: "激活卡密", desc: "绑定项目、客户端与设备公钥" },
-  { method: "GET", path: "/v1/session/challenge", title: "获取挑战", desc: "生成一次性随机挑战，防止重放" },
-  { method: "POST", path: "/v1/session/open", title: "打开会话", desc: "校验设备签名并签发短期会话" },
-  { method: "POST", path: "/v1/session/heartbeat", title: "会话心跳", desc: "续签授权、同步风控与版本策略" },
-  { method: "GET", path: "/v1/entitlements", title: "获取权限", desc: "返回当前设备可用的功能代码" },
+type ApiEndpointDoc = {
+  method: "GET" | "POST";
+  path: string;
+  title: string;
+  desc: string;
+  auth: string;
+  signature: string;
+  errors: string[];
+};
+
+const endpoints: ApiEndpointDoc[] = [
+  { method: "POST", path: "/session/challenge", title: "获取一次性挑战", desc: "激活或打开会话前先获取 nonce", auth: "项目 + 客户端", signature: "无需签名；nonce 5 分钟后失效且只能使用一次", errors: ["REQUEST_INVALID", "APP_NOT_FOUND", "APP_DISABLED", "RATE_LIMITED"] },
+  { method: "POST", path: "/licenses/activate", title: "激活卡密", desc: "核销卡密并绑定设备 P-256 公钥", auth: "卡密 + 设备签名", signature: "project_id\\napp_id\\ninstallation_id\\nchallenge_nonce\\ntimestamp", errors: ["LICENSE_NOT_FOUND", "SIGNATURE_INVALID", "DEVICE_LIMIT_REACHED", "APP_VERSION_BLOCKED"] },
+  { method: "POST", path: "/session/open", title: "打开授权会话", desc: "已绑定设备重新登录并获取租约", auth: "设备签名", signature: "project_id\\napp_id\\ninstallation_id\\nchallenge_nonce\\ntimestamp", errors: ["DEVICE_NOT_BOUND", "SIGNATURE_INVALID", "LICENSE_UNAVAILABLE", "TIMESTAMP_INVALID"] },
+  { method: "POST", path: "/session/heartbeat", title: "续签授权租约", desc: "同步卡密状态、风控和服务端时间", auth: "会话 + 设备签名", signature: "session_id\\ntimestamp\\nrequest_nonce", errors: ["SESSION_NOT_FOUND", "SESSION_REVOKED", "REQUEST_REPLAYED", "RATE_LIMITED"] },
+  { method: "POST", path: "/entitlements", title: "读取功能权限", desc: "返回当前套餐可用的功能代码", auth: "会话 + 设备签名", signature: "session_id\\ntimestamp\\nrequest_nonce", errors: ["SESSION_NOT_FOUND", "SESSION_REVOKED", "SIGNATURE_INVALID", "REQUEST_REPLAYED"] },
+  { method: "POST", path: "/usage/consume", title: "扣减次数", desc: "原子扣减次数卡的剩余用量", auth: "会话 + 设备签名", signature: "session_id\\ntimestamp\\nrequest_nonce", errors: ["LICENSE_NOT_USAGE_BASED", "USAGE_INSUFFICIENT", "REQUEST_REPLAYED"] },
+  { method: "POST", path: "/session/close", title: "关闭会话", desc: "主动退出并立即撤销当前会话", auth: "会话 + 设备签名", signature: "session_id\\ntimestamp\\nrequest_nonce", errors: ["SESSION_NOT_FOUND", "SIGNATURE_INVALID", "REQUEST_REPLAYED"] },
+  { method: "GET", path: "/releases/latest", title: "检查客户端更新", desc: "返回最低版本、最新版本和下载地址", auth: "项目 + 客户端", signature: "无需签名；使用 query string 传入 ID", errors: ["REQUEST_INVALID", "PROJECT_NOT_FOUND", "APP_NOT_FOUND"] },
+  { method: "GET", path: "/keys/current", title: "获取服务端公钥", desc: "获取验证 ES256 授权租约的公钥", auth: "公开", signature: "无需签名；公钥可本地缓存 5 分钟", errors: ["INTERNAL_ERROR"] },
 ];
 
 const pageTitles: Record<NavKey, [string, string]> = {
@@ -314,7 +328,7 @@ export default function Home() {
           {activeNav === "projects" && <ProjectsView projects={projects} onCreate={() => setModal("project")} onSelect={(id) => { setProjectId(id); setActiveNav("overview"); }} />}
           {activeNav === "licenses" && <LicensesView rows={filteredLicenses} filter={licenseFilter} setFilter={setLicenseFilter} onGenerate={() => setModal("batch")} onAction={changeLicense} />}
           {activeNav === "devices" && <DevicesView rows={currentDevices} onAction={changeDevice} />}
-          {activeNav === "openapi" && <OpenApiView project={currentProject} onCopy={() => showToast("示例请求已复制")}/>} 
+          {activeNav === "openapi" && <OpenApiView project={currentProject} onCopy={() => showToast("内容已复制")}/>}
           {activeNav === "security" && <SecurityView rows={currentEvents} />}
           {activeNav === "settings" && <SettingsView projectId={currentProject.id} onSaved={(message) => showToast(message)} />}
         </div>
@@ -406,7 +420,64 @@ function DevicesView({ rows, onAction }: { rows: DeviceRow[]; onAction: (row: De
 }
 
 function OpenApiView({ project, onCopy }: { project: Project; onCopy: () => void }) {
-  return <div className="api-layout"><section className="panel api-intro"><div className="api-tag">API v1 · 稳定</div><h2>用同一种协议，接入任何语言</h2><p>所有客户端使用 HTTPS + JSON。Project ID、App ID、时间戳、随机数与设备签名共同确定请求身份。</p><div className="api-project"><span>当前 Project ID</span><code>{project.id}</code><button onClick={onCopy}>复制</button><span>默认 App ID</span><code>{project.appId || "创建客户端后生成"}</code><button onClick={onCopy}>复制</button></div><div className="language-list"><span>C#</span><span>Lua</span><span>C++</span><span>Go</span><span>Java</span><span>Rust</span></div></section><section className="panel endpoint-panel"><div className="panel-head"><div><h2>客户端授权接口</h2><p>Base URL · /api/v1</p></div><button className="button secondary compact">查看文档</button></div>{endpoints.map((endpoint) => <article className="endpoint" key={endpoint.path}><b className={endpoint.method === "GET" ? "get" : "post"}>{endpoint.method}</b><code>{endpoint.path}</code><div><strong>{endpoint.title}</strong><span>{endpoint.desc}</span></div><button>›</button></article>)}</section><section className="panel request-panel"><div className="panel-head"><div><h2>统一请求字段</h2><p>任何语言均需携带相同的项目上下文</p></div><button className="link-button" onClick={onCopy}>复制示例</button></div><pre>{`project_id: ${project.id}\napp_id: ${project.appId || "app_id"}\nclient_version: 2.4.0\ntimestamp: 1787800000\nnonce: 8f3c...91ad\nkey_id: device-key-v1\nsignature: MEUCIQ...`}</pre></section></div>;
+  const [selectedPath, setSelectedPath] = useState(endpoints[0].path);
+  const [sampleTab, setSampleTab] = useState<"request" | "success" | "error">("request");
+  const [language, setLanguage] = useState<"C#" | "cURL" | "JavaScript" | "Lua">("C#");
+  const [guideOpen, setGuideOpen] = useState(false);
+  const selected = endpoints.find((item) => item.path === selectedPath) ?? endpoints[0];
+  const baseUrl = typeof window === "undefined" ? "https://keypilot.darrichan.top/api/v1" : `${window.location.origin}/api/v1`;
+  const request = apiRequestExample(selected.path, project);
+  const success = apiSuccessExample(selected.path);
+  const error = apiErrorExample(selected);
+  const sample = sampleTab === "request" ? languageSample(language, selected, baseUrl, request) : JSON.stringify(sampleTab === "success" ? success : error, null, 2);
+
+  async function copy(value: string) {
+    await navigator.clipboard.writeText(value);
+    onCopy();
+  }
+
+  return <div className="api-layout">
+    <section className="panel api-intro"><div className="api-tag">API v1 · 稳定</div><h2>用同一种协议，接入任何语言</h2><p>客户端只需请求 HTTPS + JSON 接口。Project ID 隔离业务，App ID 区分 Windows、Lua 等客户端。</p><div className="api-base"><span>生产 Base URL</span><code>{baseUrl}</code><button onClick={() => copy(baseUrl)}>复制地址</button></div><div className="api-project"><span>当前 Project ID</span><code>{project.id}</code><button onClick={() => copy(project.id)}>复制</button><span>默认 App ID</span><code>{project.appId || "创建客户端后生成"}</code><button onClick={() => copy(project.appId || "")} disabled={!project.appId}>复制</button></div><div className="language-list"><span>C# / WPF</span><span>Lua</span><span>C++</span><span>Go</span><span>Java</span><span>Rust</span></div></section>
+    <section className="panel endpoint-panel"><div className="panel-head"><div><h2>客户端授权接口</h2><p>{endpoints.length} 个稳定端点 · 点击查看请求与返回</p></div><button className="button secondary compact" onClick={() => setGuideOpen(true)}>查看接入文档</button></div><div className="endpoint-list">{endpoints.map((endpoint) => <button className={`endpoint ${selected.path === endpoint.path ? "active" : ""}`} key={endpoint.path} onClick={() => { setSelectedPath(endpoint.path); setSampleTab("request"); }}><b className={endpoint.method === "GET" ? "get" : "post"}>{endpoint.method}</b><code>{endpoint.path}</code><span><strong>{endpoint.title}</strong><small>{endpoint.desc}</small></span><i>›</i></button>)}</div></section>
+    <section className="panel api-example-panel"><div className="api-detail-head"><div><span className="eyebrow">{selected.method} · API REFERENCE</span><h2>{selected.title}</h2><p>{selected.desc}</p></div>{sampleTab === "request" && <select aria-label="示例语言" value={language} onChange={(event) => setLanguage(event.target.value as typeof language)}><option>C#</option><option>cURL</option><option>JavaScript</option><option>Lua</option></select>}</div><div className="api-meta"><span><b>身份校验</b>{selected.auth}</span><span><b>签名原文</b><code>{selected.signature}</code></span></div><div className="code-tabs" role="tablist" aria-label="接口示例"><button className={sampleTab === "request" ? "active" : ""} onClick={() => setSampleTab("request")}>请求示例</button><button className={sampleTab === "success" ? "active" : ""} onClick={() => setSampleTab("success")}>成功返回</button><button className={sampleTab === "error" ? "active" : ""} onClick={() => setSampleTab("error")}>失败返回</button><button className="copy-code" onClick={() => copy(sample)}>复制代码</button></div><pre><code>{sample}</code></pre><div className="api-error-codes"><strong>可能错误码</strong>{selected.errors.map((code) => <code key={code}>{code}</code>)}</div></section>
+    {guideOpen && <div className="modal-layer api-guide-layer" role="presentation" onMouseDown={(event) => event.currentTarget === event.target && setGuideOpen(false)}><article className="modal-card api-guide" role="dialog" aria-modal="true" aria-labelledby="api-guide-title"><div className="modal-head"><div><span className="eyebrow">KEYPILOT API V1</span><h2 id="api-guide-title">客户端接入文档</h2></div><button onClick={() => setGuideOpen(false)} aria-label="关闭文档">×</button></div><p className="guide-lead">任何语言只要能发送 HTTPS、处理 JSON 并使用 P-256 ECDSA 签名，就能接入 KeyPilot。</p><div className="guide-steps"><article><b>01</b><div><strong>准备项目上下文</strong><p>从后台取得 Project ID 和 App ID，两个 ID 必须成对使用。</p></div></article><article><b>02</b><div><strong>生成设备密钥</strong><p>首次启动生成 P-256 密钥对，私钥留在 Windows DPAPI/TPM 或移动端 KeyStore。</p></div></article><article><b>03</b><div><strong>挑战、签名与激活</strong><p>获取一次性 nonce，按文档顺序拼接原文，签名后调用激活或打开会话。</p></div></article><article><b>04</b><div><strong>校验租约并保持心跳</strong><p>用 /keys/current 公钥验证 ES256 租约，按 heartbeat_seconds 续签并实时接收冻结状态。</p></div></article></div><section className="canonical-guide"><h3>签名必读</h3><ul><li>timestamp 使用 Unix 秒，客户端时钟与服务器偏差不得超过 5 分钟。</li><li>request_nonce 每次请求重新随机生成，禁止重复使用。</li><li>签名使用 ECDSA P-256 + SHA-256，结果使用 Base64URL 编码。</li><li>不要在客户端写入管理员密码、服务端私钥或数据库密钥。</li></ul></section><div className="guide-actions"><button className="button secondary" onClick={() => copy(baseUrl)}>复制 Base URL</button><button className="button primary" onClick={() => { setGuideOpen(false); setSelectedPath("/session/challenge"); setSampleTab("request"); }}>从获取挑战开始</button></div></article></div>}
+  </div>;
+}
+
+function apiRequestExample(path: string, project: Project): Record<string, unknown> | null {
+  const common = { project_id: project.id, app_id: project.appId || "app_windows_wpf", installation_id: "win-9f2a7c18" };
+  if (path === "/session/challenge") return common;
+  if (path === "/licenses/activate") return { ...common, card_code: "STAR-8K7M-4N2P-Q2LX", device_name: "DESKTOP-7F2A", fingerprint_hash: "sha256:8e2d...91af", device_public_key: { kty: "EC", crv: "P-256", x: "...", y: "..." }, platform: "windows-wpf", os_version: "Windows 11", client_version: "2.4.0", timestamp: 1787800000, nonce: "challenge_nonce", signature: "base64url_signature" };
+  if (path === "/session/open") return { ...common, client_version: "2.4.0", timestamp: 1787800000, nonce: "challenge_nonce", signature: "base64url_signature" };
+  if (["/session/heartbeat", "/entitlements", "/session/close", "/usage/consume"].includes(path)) return { project_id: project.id, session_id: "sess_01J...", timestamp: 1787800000, nonce: "request_nonce", signature: "base64url_signature", ...(path === "/usage/consume" ? { amount: 1 } : {}) };
+  if (path === "/releases/latest") return { project_id: project.id, app_id: project.appId || "app_windows_wpf" };
+  return null;
+}
+
+function apiSuccessExample(path: string): Record<string, unknown> {
+  if (path === "/session/challenge") return { code: "CHALLENGE_CREATED", data: { nonce: "Wf0d...V8q", expires_at: "2026-09-06T12:01:30.000Z", server_time: 1788696000 } };
+  if (path === "/licenses/activate") return { code: "LICENSE_ACTIVE", message: "激活成功", server_time: 1788696000, data: { session_id: "sess_01J...", device_id: "dev_01J...", license_id: "lic_01J...", lease: "eyJhbGciOiJFUzI1NiIs...", lease_expires_at: "2026-09-07T00:00:00.000Z", heartbeat_seconds: 180, server_key_id: "key_01J..." } };
+  if (path === "/session/open") return { code: "SESSION_OPEN", message: "登录成功", server_time: 1788696000, data: { session_id: "sess_01J...", device_id: "dev_01J...", lease: "eyJhbGciOiJFUzI1NiIs...", lease_expires_at: "2026-09-07T00:00:00.000Z", heartbeat_seconds: 180 } };
+  if (path === "/session/heartbeat") return { code: "HEARTBEAT_OK", message: "授权有效", server_time: 1788696180, data: { lease: "eyJhbGciOiJFUzI1NiIs...", lease_expires_at: "2026-09-07T00:03:00.000Z", heartbeat_seconds: 180 } };
+  if (path === "/entitlements") return { code: "ENTITLEMENTS_OK", data: { plan: "专业版 · 年卡", entitlements: ["export", "automation", "cloud_sync"] } };
+  if (path === "/usage/consume") return { code: "USAGE_CONSUMED", data: { consumed: 1, remaining_uses: 367 } };
+  if (path === "/session/close") return { code: "SESSION_CLOSED", message: "会话已安全退出" };
+  if (path === "/releases/latest") return { code: "RELEASE_OK", data: { app_id: "app_windows_wpf", name: "Windows 桌面端", platform: "windows-wpf", min_version: "2.3.0", latest_version: "2.4.0", download_url: "https://download.example/app.exe", announcement: "修复稳定性问题" } };
+  return { code: "KEY_OK", data: { key_id: "key_01J...", algorithm: "ES256", public_key: { kty: "EC", crv: "P-256", x: "...", y: "..." } } };
+}
+
+function apiErrorExample(endpoint: ApiEndpointDoc) {
+  return { code: endpoint.errors[0], message: endpoint.errors[0] === "RATE_LIMITED" ? "请求过于频繁，请稍后重试" : "请求未通过授权校验" };
+}
+
+function languageSample(language: "C#" | "cURL" | "JavaScript" | "Lua", endpoint: ApiEndpointDoc, baseUrl: string, body: Record<string, unknown> | null) {
+  const query = endpoint.method === "GET" && body ? `?${new URLSearchParams(Object.entries(body).map(([key, value]) => [key, String(value)])).toString()}` : "";
+  const url = `${baseUrl}${endpoint.path}${query}`;
+  const json = body && endpoint.method === "POST" ? JSON.stringify(body, null, 2) : "";
+  if (language === "cURL") return endpoint.method === "GET" ? `curl --request GET '${url}'\n` : `curl --request POST '${url}' \\\n  --header 'Content-Type: application/json' \\\n  --data '${json}'`;
+  if (language === "JavaScript") return `const response = await fetch("${url}", {\n  method: "${endpoint.method}",${endpoint.method === "POST" ? `\n  headers: { "Content-Type": "application/json" },\n  body: JSON.stringify(${json}),` : ""}\n});\n\nconst result = await response.json();\nif (!response.ok) throw new Error(result.message);`;
+  if (language === "Lua") return `local json = require("cjson")\nlocal http = require("your_https_client")\n${endpoint.method === "POST" ? `local payload = json.decode([[${json}]])\n` : ""}\nlocal response = http.request({\n  method = "${endpoint.method}",\n  url = "${url}",${endpoint.method === "POST" ? `\n  headers = { ["Content-Type"] = "application/json" },\n  body = json.encode(payload)` : ""}\n})\n\nlocal result = json.decode(response.body)`;
+  return `using System.Text;\nusing System.Net.Http;\n\nusing var http = new HttpClient();\n${endpoint.method === "POST" ? `using var content = new StringContent(\n    """${json}""", Encoding.UTF8, "application/json");\nvar response = await http.PostAsync("${url}", content);` : `var response = await http.GetAsync("${url}");`}\nvar json = await response.Content.ReadAsStringAsync();\nresponse.EnsureSuccessStatusCode();`;
 }
 
 function SecurityView({ rows }: { rows: SecurityRow[] }) {

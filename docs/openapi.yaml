@@ -4,7 +4,8 @@ info:
   version: 1.0.0
   description: Language-neutral HTTPS/JSON API for project-scoped license activation and sessions.
 servers:
-  - url: https://your-domain.example/api/v1
+  - url: https://keypilot.darrichan.top/api/v1
+    description: KeyPilot production
 paths:
   /session/challenge:
     post:
