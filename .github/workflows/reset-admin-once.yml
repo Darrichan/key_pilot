@@ -1,0 +1,67 @@
+name: Reset KeyPilot admin once
+
+on:
+  workflow_dispatch:
+
+jobs:
+  reset:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Configure SSH
+        env:
+          DEPLOY_KEY: ${{ secrets.KEYPILOT_DEPLOY_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.KEYPILOT_SSH_KNOWN_HOSTS }}
+        run: |
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$DEPLOY_KEY" > ~/.ssh/keypilot_deploy
+          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/keypilot_deploy ~/.ssh/known_hosts
+
+      - name: Reset administrator credentials
+        env:
+          RESET_USERNAME: ${{ secrets.KEYPILOT_ADMIN_RESET_USERNAME }}
+          RESET_PASSWORD: ${{ secrets.KEYPILOT_ADMIN_RESET_PASSWORD }}
+        run: |
+          credential_file=$(mktemp)
+          trap 'rm -f "$credential_file"' EXIT
+          chmod 600 "$credential_file"
+          printf '%s\n%s\n' "$RESET_USERNAME" "$RESET_PASSWORD" > "$credential_file"
+          scp -i ~/.ssh/keypilot_deploy -o IdentitiesOnly=yes "$credential_file" root@156.225.23.173:/tmp/keypilot-admin-reset
+          ssh -i ~/.ssh/keypilot_deploy -o IdentitiesOnly=yes root@156.225.23.173 'bash -se' <<'REMOTE'
+          set -euo pipefail
+          trap 'rm -f /tmp/keypilot-admin-reset' EXIT
+          chmod 600 /tmp/keypilot-admin-reset
+
+          derived=$(docker exec -i keypilot-license-center node -e '
+            const fs = require("node:fs");
+            const crypto = require("node:crypto");
+            const [username, password] = fs.readFileSync(0, "utf8").split(/\r?\n/);
+            if (!/^[a-zA-Z0-9_.-]{1,64}$/.test(username)) throw new Error("Invalid username");
+            if (!password || password.length > 256) throw new Error("Invalid password");
+            const salt = crypto.randomBytes(24).toString("base64url");
+            const hash = crypto.pbkdf2Sync(password, salt, 210000, 32, "sha256").toString("base64url");
+            process.stdout.write(`${username}\n${salt}\n${hash}\n`);
+          ' < /tmp/keypilot-admin-reset)
+
+          username=$(printf '%s\n' "$derived" | sed -n '1p')
+          salt=$(printf '%s\n' "$derived" | sed -n '2p')
+          hash=$(printf '%s\n' "$derived" | sed -n '3p')
+          sql="UPDATE admin_accounts SET username = '$username', password_hash = '$hash', password_salt = '$salt', password_iterations = 210000, updated_at = datetime('now') WHERE id = (SELECT id FROM admin_accounts ORDER BY created_at LIMIT 1); DELETE FROM admin_sessions;"
+          docker exec keypilot-license-center npx wrangler d1 execute DB --config /app/dist/server/wrangler.json --local --persist-to /data --command "$sql"
+          echo "Administrator credentials updated and existing sessions cleared"
+          REMOTE
+
+      - name: Verify new login
+        env:
+          RESET_USERNAME: ${{ secrets.KEYPILOT_ADMIN_RESET_USERNAME }}
+          RESET_PASSWORD: ${{ secrets.KEYPILOT_ADMIN_RESET_PASSWORD }}
+        run: |
+          payload=$(node -e 'process.stdout.write(JSON.stringify({username: process.env.RESET_USERNAME, password: process.env.RESET_PASSWORD}))')
+          status=$(curl --silent --show-error --output /tmp/login-response --write-out '%{http_code}' \
+            --request POST https://keypilot.darrichan.top/api/auth/login \
+            --header 'Content-Type: application/json' \
+            --header 'Origin: https://keypilot.darrichan.top' \
+            --data "$payload")
+          test "$status" = "200" || { cat /tmp/login-response; exit 1; }
+          echo "New administrator login verified"
