@@ -49,6 +49,11 @@ test("ships product metadata and removes temporary preview assets", async () => 
   assert.match(page, /checked=\{allSelected\} onChange=\{toggleAll\}/);
   assert.match(page, /已选择 \{selectedCount\} 条/);
   assert.match(page, /批量冻结/);
+  assert.match(page, /批量解冻/);
+  assert.match(page, /批量作废/);
+  assert.match(page, /编辑项目/);
+  assert.match(page, /project-status/);
+  assert.doesNotMatch(page, /item\.key === "security"[^\n]*<em>/);
   assert.match(page, /plan_id: planId/);
   assert.match(page, /api\/admin\/plans\?project_id/);
   assert.match(page, /api\/admin\/settings\?project_id/);

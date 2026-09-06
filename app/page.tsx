@@ -10,7 +10,8 @@ type Project = {
   code: string;
   apps: number;
   licenses: number;
-  status: "运行中" | "测试中";
+  status: "运行中" | "测试中" | "已停用";
+  environment: "production" | "testing";
   color: string;
   appId?: string;
 };
@@ -33,7 +34,9 @@ type ProjectSettings = { heartbeat_seconds: number; lease_hours: number; offline
 type PlanRow = { id: string; name: string; kind: string; status: string; duration_days?: number | null; initial_uses?: number | null };
 type PendingConfirmation =
   | { kind: "license"; row: LicenseRow; action: "revoke" }
-  | { kind: "device"; row: DeviceRow; action: "unbind" };
+  | { kind: "licenses"; rows: LicenseRow[]; action: "revoke" }
+  | { kind: "device"; row: DeviceRow; action: "unbind" }
+  | { kind: "project-status"; project: Project; nextStatus: "active" | "disabled" };
 
 const navItems: { key: NavKey; label: string; icon: string }[] = [
   { key: "overview", label: "概览", icon: "⌂" },
@@ -80,7 +83,7 @@ const pageTitles: Record<NavKey, [string, string]> = {
 function StatusBadge({ status }: { status: string }) {
   const tone = status === "已激活" || status === "运行中" || status === "可信" || status === "已阻断"
     ? "success"
-    : status === "已冻结" || status === "高"
+    : status === "已冻结" || status === "已停用" || status === "高"
       ? "danger"
       : status === "未激活"
         ? "neutral"
@@ -98,6 +101,7 @@ export default function Home() {
   const [plans, setPlans] = useState<PlanRow[]>([]);
   const [plansLoading, setPlansLoading] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<Project | null>(null);
+  const [editTarget, setEditTarget] = useState<Project | null>(null);
   const [deleteConfirmation, setDeleteConfirmation] = useState("");
   const [toast, setToast] = useState("");
   const [query, setQuery] = useState("");
@@ -133,7 +137,7 @@ export default function Home() {
         searchRef.current?.focus();
       }
       if (event.key === "Escape") {
-        setMobileMenu(false); setModal(null); setDeleteTarget(null); setPendingConfirmation(null);
+        setMobileMenu(false); setModal(null); setDeleteTarget(null); setEditTarget(null); setPendingConfirmation(null);
       }
     }
     window.addEventListener("keydown", handleKeyboard);
@@ -143,7 +147,7 @@ export default function Home() {
   function applyDashboardData(body: Record<string, any>) {
     const nextProjects: Project[] = body.projects.map((project: Record<string, unknown>) => ({
       id: String(project.id), name: String(project.name), code: String(project.code), apps: Number(project.apps), licenses: Number(project.licenses),
-      status: project.environment === "testing" ? "测试中" : project.status === "active" ? "运行中" : "测试中", color: String(project.color), appId: String(project.default_app_id || ""),
+      status: project.status === "disabled" ? "已停用" : project.environment === "testing" ? "测试中" : "运行中", environment: project.environment === "production" ? "production" : "testing", color: String(project.color), appId: String(project.default_app_id || ""),
     }));
     const nextLicenses: LicenseRow[] = body.licenses.map((item: Record<string, unknown>) => ({
       id: String(item.id), code: String(item.code), project: String(item.project), plan: String(item.plan), device: String(item.device),
@@ -234,7 +238,7 @@ export default function Home() {
       const response = await fetch("/api/admin/projects", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name, code, environment: form.get("environment") === "正式环境" ? "production" : "testing" }) });
       const body = await response.json();
       if (!response.ok) throw new Error(body.message || "创建项目失败");
-      const project: Project = { ...body.project, status: "测试中", appId: body.app_id };
+      const project: Project = { ...body.project, status: body.project.environment === "production" ? "运行中" : "测试中", environment: body.project.environment === "production" ? "production" : "testing", appId: body.app_id };
       setProjects((items) => [...items, project]); setProjectId(project.id); setModal(null); setActiveNav("projects"); showToast(`项目「${name}」已创建`);
     } catch (error) { showToast(error instanceof Error ? error.message : "创建项目失败"); }
     finally { setBusyLabel(""); }
@@ -272,21 +276,45 @@ export default function Home() {
     finally { setBusyLabel(""); }
   }
 
-  async function bulkFreezeLicenses(rows: LicenseRow[]) {
-    const available = rows.filter((row) => row.id && row.status !== "已冻结");
-    if (!available.length) { showToast("所选卡密已经全部冻结"); return; }
-    setBusyLabel(`正在冻结 ${available.length} 张卡密`);
+  async function bulkChangeLicenses(rows: LicenseRow[], action: "freeze" | "unfreeze" | "revoke") {
+    const available = rows.filter((row) => row.id && (action === "freeze" ? row.status !== "已冻结" : action === "unfreeze" ? row.status === "已冻结" : true));
+    const actionName = action === "freeze" ? "冻结" : action === "unfreeze" ? "解冻" : "作废";
+    if (!available.length) { showToast(`所选卡密无需${actionName}`); return; }
+    setBusyLabel(`正在${actionName} ${available.length} 张卡密`);
     try {
       for (const row of available) {
-        const response = await fetch("/api/admin/licenses/action", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ license_id: row.id, action: "freeze" }) });
+        const response = await fetch("/api/admin/licenses/action", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ license_id: row.id, action }) });
         const body = await response.json();
-        if (!response.ok) throw new Error(body.message || `卡密 ${row.code} 冻结失败`);
+        if (!response.ok) throw new Error(body.message || `卡密 ${row.code} ${actionName}失败`);
       }
       const ids = new Set(available.map((row) => row.id));
-      setLicenses((items) => items.map((item) => ids.has(item.id) ? { ...item, status: "已冻结" } : item));
-      showToast(`已冻结 ${available.length} 张卡密`);
-    } catch (error) { showToast(error instanceof Error ? error.message : "批量冻结失败"); }
+      setLicenses((items) => items.map((item) => ids.has(item.id) ? { ...item, status: action === "unfreeze" ? "已激活" : "已冻结" } : item));
+      showToast(`已${actionName} ${available.length} 张卡密`);
+    } catch (error) { showToast(error instanceof Error ? error.message : `批量${actionName}失败`); }
     finally { setBusyLabel(""); }
+  }
+
+  async function updateProject(project: Project, updates: { name?: string; environment?: "production" | "testing"; status?: "active" | "disabled" }) {
+    setBusyLabel("正在更新项目");
+    try {
+      const response = await fetch("/api/admin/projects", { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ project_id: project.id, ...updates }) });
+      const body = await response.json();
+      if (!response.ok) throw new Error(body.message || "项目更新失败");
+      setProjects((items) => items.map((item) => item.id === project.id ? {
+        ...item, ...updates,
+        status: updates.status === "disabled" ? "已停用" : updates.status === "active" || (updates.environment && item.status !== "已停用") ? (updates.environment ?? item.environment) === "production" ? "运行中" : "测试中" : item.status,
+      } : item));
+      setEditTarget(null);
+      showToast("项目设置已更新");
+    } catch (error) { showToast(error instanceof Error ? error.message : "项目更新失败"); }
+    finally { setBusyLabel(""); }
+  }
+
+  function editProject(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!editTarget) return;
+    const form = new FormData(event.currentTarget);
+    void updateProject(editTarget, { name: String(form.get("name") || editTarget.name), environment: form.get("environment") === "production" ? "production" : "testing" });
   }
 
   async function changeDevice(row: DeviceRow, action: "block" | "unblock" | "unbind" | "logout") {
@@ -326,6 +354,8 @@ export default function Home() {
     const pending = pendingConfirmation;
     setPendingConfirmation(null);
     if (pending.kind === "license") void changeLicense(pending.row, pending.action);
+    else if (pending.kind === "licenses") void bulkChangeLicenses(pending.rows, pending.action);
+    else if (pending.kind === "project-status") void updateProject(pending.project, { status: pending.nextStatus });
     else void changeDevice(pending.row, pending.action);
   }
 
@@ -357,7 +387,6 @@ export default function Home() {
         {navItems.slice(0, 6).map((item) => (
           <button key={item.key} className={activeNav === item.key ? "active" : ""} onClick={() => switchNav(item.key)}>
             <span className="nav-icon">{item.icon}</span><span>{item.label}</span>
-            {item.key === "security" && alertCount > 0 && <em>{alertCount > 99 ? "99+" : alertCount}</em>}
           </button>
         ))}
         <p className="nav-caption nav-caption-spaced">平台</p>
@@ -418,8 +447,8 @@ export default function Home() {
 
           {contentLoading ? <section className="panel content-loading" aria-live="polite"><span className="auth-spinner"/><strong>{contentLoading}</strong><small>正在从服务器接口读取最新数据…</small></section> : <>
             {activeNav === "overview" && <Overview onNavigate={switchNav} metrics={metrics} rows={filteredLicenses} />}
-            {activeNav === "projects" && <ProjectsView projects={projects} onCreate={() => setModal("project")} onSelect={(id) => { setProjectId(id); setActiveNav("overview"); void refreshDashboard("overview"); }} onDelete={(project) => { setDeleteTarget(project); setDeleteConfirmation(""); }} />}
-            {activeNav === "licenses" && <LicensesView rows={filteredLicenses} filter={licenseFilter} setFilter={setLicenseFilter} onGenerate={() => void openBatchModal()} onBulkFreeze={(rows) => void bulkFreezeLicenses(rows)} onAction={(row, action) => action === "revoke" ? setPendingConfirmation({ kind: "license", row, action }) : void changeLicense(row, action)} />}
+            {activeNav === "projects" && <ProjectsView projects={projects} onCreate={() => setModal("project")} onSelect={(id) => { setProjectId(id); setActiveNav("overview"); void refreshDashboard("overview"); }} onEdit={setEditTarget} onToggle={(project) => project.status === "已停用" ? void updateProject(project, { status: "active" }) : setPendingConfirmation({ kind: "project-status", project, nextStatus: "disabled" })} onDelete={(project) => { setDeleteTarget(project); setDeleteConfirmation(""); }} />}
+            {activeNav === "licenses" && <LicensesView rows={filteredLicenses} filter={licenseFilter} setFilter={setLicenseFilter} onGenerate={() => void openBatchModal()} onBulkAction={(rows, action) => action === "revoke" ? setPendingConfirmation({ kind: "licenses", rows, action }) : void bulkChangeLicenses(rows, action)} onAction={(row, action) => action === "revoke" ? setPendingConfirmation({ kind: "license", row, action }) : void changeLicense(row, action)} />}
             {activeNav === "devices" && <DevicesView projectId={currentProject.id} rows={currentDevices} onAdjust={() => switchNav("settings")} onAction={(row, action) => action === "unbind" ? setPendingConfirmation({ kind: "device", row, action }) : void changeDevice(row, action)} />}
             {activeNav === "openapi" && <OpenApiView project={currentProject} onCopy={(message) => showToast(message)}/>}
             {activeNav === "security" && <SecurityView rows={currentEvents} onConfigure={() => switchNav("settings")} />}
@@ -446,6 +475,12 @@ export default function Home() {
           </form>}
         </div>
       </div>}
+      {editTarget && <div className="modal-layer" role="presentation" onMouseDown={(event) => event.currentTarget === event.target && setEditTarget(null)}>
+        <div className="modal-card" role="dialog" aria-modal="true" aria-labelledby="edit-project-title">
+          <div className="modal-head"><div><span className="eyebrow">PROJECT SETTINGS</span><h2 id="edit-project-title">编辑项目</h2></div><button onClick={() => setEditTarget(null)} aria-label="关闭">×</button></div>
+          <form onSubmit={editProject}><label>项目名称<input name="name" defaultValue={editTarget.name} required autoFocus /></label><label>项目编码<input value={editTarget.code} readOnly /></label><label>运行环境<select name="environment" defaultValue={editTarget.environment}><option value="testing">测试环境</option><option value="production">正式环境</option></select></label><p className="form-hint">项目编码和 Project ID 创建后不可修改，避免已经接入的客户端失效。</p><div className="modal-actions"><button type="button" className="button secondary" onClick={() => setEditTarget(null)}>取消</button><button className="button primary">保存修改</button></div></form>
+        </div>
+      </div>}
       {deleteTarget && <div className="modal-layer" role="presentation" onMouseDown={(event) => event.currentTarget === event.target && setDeleteTarget(null)}>
         <div className="modal-card delete-project-modal" role="dialog" aria-modal="true" aria-labelledby="delete-project-title">
           <div className="modal-head"><div><span className="eyebrow">DANGER ZONE</span><h2 id="delete-project-title">删除项目</h2></div><button onClick={() => setDeleteTarget(null)} aria-label="关闭">×</button></div>
@@ -455,8 +490,8 @@ export default function Home() {
       </div>}
       {pendingConfirmation && <div className="modal-layer" role="presentation" onMouseDown={(event) => event.currentTarget === event.target && setPendingConfirmation(null)}>
         <div className="modal-card confirm-modal" role="dialog" aria-modal="true" aria-labelledby="confirm-action-title">
-          <div className="modal-head"><div><span className="eyebrow">二次确认</span><h2 id="confirm-action-title">{pendingConfirmation.kind === "license" ? "确认作废卡密" : "确认解绑设备"}</h2></div><button onClick={() => setPendingConfirmation(null)} aria-label="关闭">×</button></div>
-          <div className="delete-warning"><span>!</span><div><strong>{pendingConfirmation.kind === "license" ? pendingConfirmation.row.code : pendingConfirmation.row.name}</strong><p>{pendingConfirmation.kind === "license" ? "作废后该卡密及现有在线会话将立即失效。" : "解绑后该设备的所有在线会话会被撤销，需要重新激活才能使用。"}</p></div></div>
+          <div className="modal-head"><div><span className="eyebrow">二次确认</span><h2 id="confirm-action-title">{pendingConfirmation.kind === "license" ? "确认作废卡密" : pendingConfirmation.kind === "licenses" ? "确认批量作废" : pendingConfirmation.kind === "project-status" ? "确认停用项目" : "确认解绑设备"}</h2></div><button onClick={() => setPendingConfirmation(null)} aria-label="关闭">×</button></div>
+          <div className="delete-warning"><span>!</span><div><strong>{pendingConfirmation.kind === "license" ? pendingConfirmation.row.code : pendingConfirmation.kind === "licenses" ? `${pendingConfirmation.rows.length} 张卡密` : pendingConfirmation.kind === "project-status" ? pendingConfirmation.project.name : pendingConfirmation.row.name}</strong><p>{pendingConfirmation.kind === "license" ? "作废后该卡密及现有在线会话将立即失效。" : pendingConfirmation.kind === "licenses" ? "作废后所选卡密及其现有会话会立即失效，此操作不可恢复。" : pendingConfirmation.kind === "project-status" ? "停用项目会撤销该项目的全部在线会话，客户端将无法继续取得授权。" : "解绑后该设备的所有在线会话会被撤销，需要重新激活才能使用。"}</p></div></div>
           <div className="modal-actions"><button className="button secondary" onClick={() => setPendingConfirmation(null)}>取消</button><button className="button danger" onClick={confirmPendingAction}>确认执行</button></div>
         </div>
       </div>}
@@ -501,7 +536,7 @@ function Overview({ onNavigate, metrics, rows }: { onNavigate: (key: NavKey) => 
   </>;
 }
 
-function ProjectsView({ projects, onCreate, onSelect, onDelete }: { projects: Project[]; onCreate: () => void; onSelect: (id: string) => void; onDelete: (project: Project) => void }) {
+function ProjectsView({ projects, onCreate, onSelect, onEdit, onToggle, onDelete }: { projects: Project[]; onCreate: () => void; onSelect: (id: string) => void; onEdit: (project: Project) => void; onToggle: (project: Project) => void; onDelete: (project: Project) => void }) {
   return <section className="panel project-list-panel">
     <div className="table-scroll">
       <table className="project-table">
@@ -513,7 +548,7 @@ function ProjectsView({ projects, onCreate, onSelect, onDelete }: { projects: Pr
           <td>{project.apps}</td>
           <td>{project.licenses.toLocaleString()}</td>
           <td><StatusBadge status={project.status} /></td>
-          <td><div className="row-actions project-row-actions"><button onClick={() => onSelect(project.id)}>进入</button><button className="danger-link" onClick={() => onDelete(project)}>删除</button></div></td>
+          <td><div className="row-actions project-row-actions"><button onClick={() => onSelect(project.id)}>进入</button><button onClick={() => onEdit(project)}>编辑</button><button onClick={() => onToggle(project)}>{project.status === "已停用" ? "启用" : "停用"}</button><button className="danger-link" onClick={() => onDelete(project)}>删除</button></div></td>
         </tr>)}</tbody>
       </table>
     </div>
@@ -522,7 +557,7 @@ function ProjectsView({ projects, onCreate, onSelect, onDelete }: { projects: Pr
   </section>;
 }
 
-function LicensesView({ rows, filter, setFilter, onGenerate, onBulkFreeze, onAction }: { rows: LicenseRow[]; filter: string; setFilter: (value: string) => void; onGenerate: () => void; onBulkFreeze: (rows: LicenseRow[]) => void; onAction: (row: LicenseRow, action: "freeze" | "unfreeze" | "revoke") => void }) {
+function LicensesView({ rows, filter, setFilter, onGenerate, onBulkAction, onAction }: { rows: LicenseRow[]; filter: string; setFilter: (value: string) => void; onGenerate: () => void; onBulkAction: (rows: LicenseRow[], action: "freeze" | "unfreeze" | "revoke") => void; onAction: (row: LicenseRow, action: "freeze" | "unfreeze" | "revoke") => void }) {
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const selectAllRef = useRef<HTMLInputElement>(null);
   const rowKeys = rows.map((row) => row.id ?? row.code);
@@ -544,8 +579,10 @@ function LicensesView({ rows, filter, setFilter, onGenerate, onBulkFreeze, onAct
     });
   }
 
+  const selectedRows = rows.filter((row) => selected.has(row.id ?? row.code));
+
   return <section className="panel license-panel">
-    <div className="license-toolbar"><div><div className="filter-tabs">{["全部", "已激活", "未激活", "即将到期", "已冻结"].map((item) => <button key={item} className={filter === item ? "active" : ""} onClick={() => setFilter(item)}>{item}</button>)}</div>{selectedCount > 0 && <div className="selection-summary"><span>已选择 {selectedCount} 条</span><button onClick={() => { onBulkFreeze(rows.filter((row) => selected.has(row.id ?? row.code))); setSelected(new Set()); }}>批量冻结</button><button onClick={() => setSelected(new Set())}>取消选择</button></div>}</div><button className="button primary compact" onClick={onGenerate}>+ 生成批次</button></div>
+    <div className="license-toolbar"><div><div className="filter-tabs">{["全部", "已激活", "未激活", "即将到期", "已冻结"].map((item) => <button key={item} className={filter === item ? "active" : ""} onClick={() => setFilter(item)}>{item}</button>)}</div><div className="selection-summary"><span>已选择 {selectedCount} 条</span><button disabled={!selectedCount} onClick={() => { onBulkAction(selectedRows, "freeze"); setSelected(new Set()); }}>批量冻结</button><button disabled={!selectedCount} onClick={() => { onBulkAction(selectedRows, "unfreeze"); setSelected(new Set()); }}>批量解冻</button><button className="danger-link" disabled={!selectedCount} onClick={() => { onBulkAction(selectedRows, "revoke"); setSelected(new Set()); }}>批量作废</button><button disabled={!selectedCount} onClick={() => setSelected(new Set())}>取消选择</button></div></div><button className="button primary compact" onClick={onGenerate}>+ 生成批次</button></div>
     <div className="table-scroll"><table className="license-table"><thead><tr><th><input ref={selectAllRef} type="checkbox" aria-label={allSelected ? "取消全选" : "全选当前列表"} checked={allSelected} onChange={toggleAll} /></th><th>卡密</th><th>所属项目</th><th>套餐</th><th>绑定设备</th><th>有效期</th><th>状态</th><th /></tr></thead><tbody>
       {rows.map((row) => { const key = row.id ?? row.code; return <tr key={key} className={selected.has(key) ? "selected-row" : ""}><td><input type="checkbox" aria-label={`选择 ${row.code}`} checked={selected.has(key)} onChange={() => toggleRow(key)} /></td><td><code>{row.code}</code></td><td>{row.project}</td><td>{row.plan}</td><td>{row.device}</td><td>{row.expires}</td><td><StatusBadge status={row.status} /></td><td><div className="row-actions"><button onClick={() => onAction(row, row.status === "已冻结" ? "unfreeze" : "freeze")}>{row.status === "已冻结" ? "解冻" : "冻结"}</button><button className="danger-link" onClick={() => onAction(row, "revoke")}>作废</button></div></td></tr>; })}
     </tbody></table></div>
@@ -636,7 +673,7 @@ function languageSample(language: "C#" | "cURL" | "JavaScript" | "Lua", endpoint
 }
 
 function SecurityView({ rows, onConfigure }: { rows: SecurityRow[]; onConfigure: () => void }) {
-  return <div className="security-view"><section className="security-hero"><div><span className="eyebrow">SECURITY CENTER</span><h2>风险可见，授权可控</h2><p>设备签名、随机数防重放和授权状态在每次请求中交叉验证。</p></div><div className="shield-visual"><span>92</span><small>演示评分</small></div></section><section className="panel"><div className="panel-head"><div><h2>最近安全事件</h2><p>按照风险等级自动执行对应处置策略</p></div><button className="button secondary compact" onClick={onConfigure}>配置规则</button></div><div className="event-list">{rows.map((event) => <article key={event.id ?? event.title}><StatusBadge status={event.level} /><div><strong>{event.title}</strong><span>{event.meta}</span></div><time>{event.time}</time><b>{event.action}</b></article>)}</div>{!rows.length && <div className="empty-state"><span>◇</span><strong>暂无安全事件</strong><small>当前项目运行平稳</small></div>}</section></div>;
+  return <div className="security-view"><section className="security-hero"><div><span className="eyebrow">SECURITY CENTER</span><h2>风险可见，授权可控</h2><p>设备签名、随机数防重放和授权状态在每次请求中交叉验证。</p></div><div className="shield-visual"><span>92</span><small>演示评分</small></div></section><section className="panel"><div className="panel-head"><div><h2>最近安全事件</h2><p>当前项目共 {rows.length} 条事件，数字来自安全事件接口</p></div><button className="button secondary compact" onClick={onConfigure}>配置规则</button></div><div className="event-list">{rows.map((event) => <article key={event.id ?? event.title}><StatusBadge status={event.level} /><div><strong>{event.title}</strong><span>{event.meta}</span></div><time>{event.time}</time><b>{event.action}</b></article>)}</div>{!rows.length && <div className="empty-state"><span>◇</span><strong>暂无安全事件</strong><small>当前项目运行平稳</small></div>}</section></div>;
 }
 
 function licenseStatus(value: string): LicenseRow["status"] { return value === "active" ? "已激活" : value === "frozen" || value === "revoked" ? "已冻结" : value === "expired" ? "即将到期" : "未激活"; }
