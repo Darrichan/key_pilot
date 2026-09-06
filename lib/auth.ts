@@ -1,3 +1,4 @@
+import { env } from "cloudflare:workers";
 import { all, ensureDatabase, first } from "./database";
 import { adminFromSession, assertSameOrigin } from "./admin-auth";
 
@@ -7,7 +8,7 @@ export async function requireAdmin(request: Request): Promise<AdminContext> {
   await ensureDatabase();
   const userId = request.headers.get("oai-authenticated-user-id");
   const email = request.headers.get("oai-authenticated-user-email");
-  if (userId && email) return { userId, email, displayName: decodeName(request) ?? email };
+  if (env.TRUST_OAI_AUTH_HEADERS === "true" && userId && email) return { userId, email, displayName: decodeName(request) ?? email };
 
   const sessionAdmin = await adminFromSession(request);
   if (sessionAdmin) {

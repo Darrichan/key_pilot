@@ -15,6 +15,9 @@ card codes at rest and must be backed up without exposing it to clients. After t
 first successful login provisions the account, remove `ADMIN_INITIAL_PASSWORD`
 from that file and restart the container.
 
+Self-hosted deployments must leave `TRUST_OAI_AUTH_HEADERS` unset. It is only
+for a trusted platform proxy that strips client-supplied identity headers.
+
 This runtime is intended for integration testing. Before high-value production
 use, migrate the database and signing private key to managed production
 services and add monitored backups.

@@ -37,7 +37,7 @@ test("server-renders the responsive administrator login page", async () => {
 });
 
 test("ships product metadata and removes temporary preview assets", async () => {
-  const [page, layout, packageJson, projectRoute, generatorRoute, licenseActionRoute, bootstrapRoute, auditRoute] = await Promise.all([
+  const [page, layout, packageJson, projectRoute, generatorRoute, licenseActionRoute, bootstrapRoute, auditRoute, authModule] = await Promise.all([
     readFile(new URL("../app/page.tsx", import.meta.url), "utf8"),
     readFile(new URL("../app/layout.tsx", import.meta.url), "utf8"),
     readFile(new URL("../package.json", import.meta.url), "utf8"),
@@ -46,6 +46,7 @@ test("ships product metadata and removes temporary preview assets", async () => 
     readFile(new URL("../app/api/admin/licenses/action/route.ts", import.meta.url), "utf8"),
     readFile(new URL("../app/api/admin/bootstrap/route.ts", import.meta.url), "utf8"),
     readFile(new URL("../app/api/admin/audit/route.ts", import.meta.url), "utf8"),
+    readFile(new URL("../lib/auth.ts", import.meta.url), "utf8"),
   ]);
   assert.match(page, /api\/admin\/bootstrap/);
   assert.match(page, /project-table/);
@@ -106,6 +107,7 @@ test("ships product metadata and removes temporary preview assets", async () => 
   assert.match(bootstrapRoute, /code_recoverable/);
   assert.match(auditRoute, /resource_type IN \('project', 'license', 'license_batch'\)/);
   assert.match(auditRoute, /AS resource_label/);
+  assert.match(authModule, /TRUST_OAI_AUTH_HEADERS === "true"/);
   assert.match(projectRoute, /DELETE FROM licenses WHERE project_id/);
   assert.match(page, /查看接入文档/);
   assert.match(page, /请求示例/);
