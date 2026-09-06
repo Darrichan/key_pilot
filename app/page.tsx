@@ -470,10 +470,29 @@ function ProjectsView({ projects, onCreate, onSelect, onDelete }: { projects: Pr
 }
 
 function LicensesView({ rows, filter, setFilter, onGenerate, onAction }: { rows: LicenseRow[]; filter: string; setFilter: (value: string) => void; onGenerate: () => void; onAction: (row: LicenseRow, action: "freeze" | "unfreeze" | "revoke") => void }) {
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const rowKeys = rows.map((row) => row.id ?? row.code);
+  const selectedCount = rowKeys.filter((key) => selected.has(key)).length;
+  const allSelected = rows.length > 0 && selectedCount === rows.length;
+
+  useEffect(() => { setSelected(new Set()); }, [rows]);
+
+  function toggleAll() {
+    setSelected(allSelected ? new Set() : new Set(rowKeys));
+  }
+
+  function toggleRow(key: string) {
+    setSelected((current) => {
+      const next = new Set(current);
+      if (next.has(key)) next.delete(key); else next.add(key);
+      return next;
+    });
+  }
+
   return <section className="panel license-panel">
-    <div className="license-toolbar"><div className="filter-tabs">{["全部", "已激活", "未激活", "即将到期", "已冻结"].map((item) => <button key={item} className={filter === item ? "active" : ""} onClick={() => setFilter(item)}>{item}</button>)}</div><button className="button primary compact" onClick={onGenerate}>+ 生成批次</button></div>
-    <div className="table-scroll"><table className="license-table"><thead><tr><th><input type="checkbox" aria-label="全选" /></th><th>卡密</th><th>所属项目</th><th>套餐</th><th>绑定设备</th><th>有效期</th><th>状态</th><th /></tr></thead><tbody>
-      {rows.map((row) => <tr key={row.id ?? row.code}><td><input type="checkbox" aria-label={`选择 ${row.code}`} /></td><td><code>{row.code}</code></td><td>{row.project}</td><td>{row.plan}</td><td>{row.device}</td><td>{row.expires}</td><td><StatusBadge status={row.status} /></td><td><div className="row-actions"><button onClick={() => onAction(row, row.status === "已冻结" ? "unfreeze" : "freeze")}>{row.status === "已冻结" ? "解冻" : "冻结"}</button><button className="danger-link" onClick={() => onAction(row, "revoke")}>作废</button></div></td></tr>)}
+    <div className="license-toolbar"><div><div className="filter-tabs">{["全部", "已激活", "未激活", "即将到期", "已冻结"].map((item) => <button key={item} className={filter === item ? "active" : ""} onClick={() => setFilter(item)}>{item}</button>)}</div>{selectedCount > 0 && <span className="selection-summary">已选择 {selectedCount} 条</span>}</div><button className="button primary compact" onClick={onGenerate}>+ 生成批次</button></div>
+    <div className="table-scroll"><table className="license-table"><thead><tr><th><input type="checkbox" aria-label={allSelected ? "取消全选" : "全选当前列表"} checked={allSelected} onChange={toggleAll} /></th><th>卡密</th><th>所属项目</th><th>套餐</th><th>绑定设备</th><th>有效期</th><th>状态</th><th /></tr></thead><tbody>
+      {rows.map((row) => { const key = row.id ?? row.code; return <tr key={key} className={selected.has(key) ? "selected-row" : ""}><td><input type="checkbox" aria-label={`选择 ${row.code}`} checked={selected.has(key)} onChange={() => toggleRow(key)} /></td><td><code>{row.code}</code></td><td>{row.project}</td><td>{row.plan}</td><td>{row.device}</td><td>{row.expires}</td><td><StatusBadge status={row.status} /></td><td><div className="row-actions"><button onClick={() => onAction(row, row.status === "已冻结" ? "unfreeze" : "freeze")}>{row.status === "已冻结" ? "解冻" : "冻结"}</button><button className="danger-link" onClick={() => onAction(row, "revoke")}>作废</button></div></td></tr>; })}
     </tbody></table></div>
     {!rows.length && <div className="empty-state"><span>⌕</span><strong>没有匹配的卡密</strong><small>换一个关键词或状态试试</small></div>}
     <div className="pagination"><span>接口返回 {rows.length} 条记录</span></div>

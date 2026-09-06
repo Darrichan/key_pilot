@@ -46,6 +46,8 @@ test("ships product metadata and removes temporary preview assets", async () => 
   assert.match(page, /project-table/);
   assert.match(page, /正在获取卡密/);
   assert.match(page, /activatedAt.*relativeTime/s);
+  assert.match(page, /checked=\{allSelected\} onChange=\{toggleAll\}/);
+  assert.match(page, /已选择 \{selectedCount\} 条/);
   assert.doesNotMatch(page, /<button disabled>‹/);
   assert.match(page, /pendingConfirmation/);
   assert.doesNotMatch(page, /window\.(confirm|alert|prompt)/);
