@@ -825,6 +825,7 @@ function SettingsView({ projectId, onSaved }: { projectId: string; onSaved: (mes
 
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (!settings) { onSaved("设置尚未加载完成，请稍后重试"); return; }
     const form = new FormData(event.currentTarget);
     const nextSettings: ProjectSettings = {
       heartbeat_seconds: Number(form.get("heartbeat")), lease_hours: Number(form.get("lease")), offline_grace_hours: Number(form.get("offline")), max_devices: settings.max_devices, replay_protection: form.get("replay") === "on" ? 1 : 0, auto_freeze_risk: form.get("freeze") === "on" ? 1 : 0,
