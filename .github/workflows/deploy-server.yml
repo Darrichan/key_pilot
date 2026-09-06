@@ -1,0 +1,73 @@
+name: Deploy KeyPilot server
+
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: keypilot-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Configure SSH
+        env:
+          DEPLOY_KEY: ${{ secrets.KEYPILOT_DEPLOY_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.KEYPILOT_SSH_KNOWN_HOSTS }}
+        run: |
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$DEPLOY_KEY" > ~/.ssh/keypilot_deploy
+          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/keypilot_deploy ~/.ssh/known_hosts
+
+      - name: Update and restart KeyPilot
+        env:
+          DEPLOY_REVISION: ${{ github.sha }}
+        run: |
+          ssh -i ~/.ssh/keypilot_deploy -o IdentitiesOnly=yes root@156.225.23.173 "DEPLOY_REVISION='$DEPLOY_REVISION' bash -se" <<'REMOTE'
+          set -euo pipefail
+
+          compose_dir=$(docker inspect keypilot-license-center --format '{{ index .Config.Labels "com.docker.compose.project.working_dir" }}')
+          if [ -z "$compose_dir" ] || [ ! -f "$compose_dir/docker-compose.selfhost.yml" ]; then
+            echo "Cannot locate the active KeyPilot compose directory" >&2
+            exit 1
+          fi
+
+          repo_root=$(dirname "$compose_dir")
+          case "$repo_root" in
+            /opt/*|/srv/*|/var/www/*) ;;
+            *) echo "Refusing unexpected deployment directory: $repo_root" >&2; exit 1 ;;
+          esac
+
+          release_dir=$(mktemp -d)
+          trap 'rm -rf "$release_dir"' EXIT
+          git clone --depth 1 https://github.com/Darrichan/key_pilot.git "$release_dir/repo"
+          tar --exclude='.git' --exclude='deploy/data' --exclude='deploy/secrets' -C "$release_dir/repo" -cf - . | tar -C "$repo_root" -xf -
+          printf '%s\n' "$DEPLOY_REVISION" > "$repo_root/.deployed-revision"
+
+          cd "$compose_dir"
+          docker compose -f docker-compose.selfhost.yml up -d --build
+
+          for attempt in $(seq 1 24); do
+            health=$(docker inspect keypilot-license-center --format '{{ if .State.Health }}{{ .State.Health.Status }}{{ else }}none{{ end }}')
+            if [ "$health" = "healthy" ]; then
+              curl --fail --silent http://127.0.0.1:3100/api/v1/keys/current >/dev/null
+              echo "KeyPilot deployment is healthy at $DEPLOY_REVISION"
+              exit 0
+            fi
+            if [ "$health" = "unhealthy" ]; then
+              docker logs --tail 120 keypilot-license-center
+              exit 1
+            fi
+            sleep 5
+          done
+
+          docker logs --tail 120 keypilot-license-center
+          echo "Timed out waiting for KeyPilot health check" >&2
+          exit 1
+          REMOTE
+
+      - name: Verify public endpoint
+        run: curl --fail --silent --show-error https://keypilot.darrichan.top/api/v1/keys/current >/dev/null
