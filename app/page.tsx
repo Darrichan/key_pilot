@@ -18,6 +18,7 @@ type Project = {
 
 type LicenseRow = {
   id?: string;
+  planId?: string;
   code: string;
   project: string;
   plan: string;
@@ -182,6 +183,9 @@ export default function Home() {
   const [plansLoading, setPlansLoading] = useState(false);
   const [batchPlanId, setBatchPlanId] = useState("");
   const [batchMaxDevices, setBatchMaxDevices] = useState(1);
+  const [generatedCodes, setGeneratedCodes] = useState<string[]>([]);
+  const [licensePlanTarget, setLicensePlanTarget] = useState<LicenseRow | null>(null);
+  const [licensePlanId, setLicensePlanId] = useState("");
   const [deleteTarget, setDeleteTarget] = useState<Project | null>(null);
   const [editTarget, setEditTarget] = useState<Project | null>(null);
   const [deleteConfirmation, setDeleteConfirmation] = useState("");
@@ -219,7 +223,7 @@ export default function Home() {
         searchRef.current?.focus();
       }
       if (event.key === "Escape") {
-        setMobileMenu(false); setModal(null); setDeleteTarget(null); setEditTarget(null); setPendingConfirmation(null);
+        setMobileMenu(false); setModal(null); setGeneratedCodes([]); setDeleteTarget(null); setEditTarget(null); setLicensePlanTarget(null); setPendingConfirmation(null);
       }
     }
     window.addEventListener("keydown", handleKeyboard);
@@ -232,7 +236,7 @@ export default function Home() {
       status: project.status === "disabled" ? "已停用" : project.environment === "testing" ? "测试中" : "运行中", environment: project.environment === "production" ? "production" : "testing", color: String(project.color), appId: String(project.default_app_id || ""),
     }));
     const nextLicenses: LicenseRow[] = body.licenses.map((item: Record<string, unknown>) => ({
-      id: String(item.id), code: String(item.code), project: String(item.project), plan: String(item.plan), device: String(item.device),
+      id: String(item.id), planId: String(item.plan_id), code: String(item.code), project: String(item.project), plan: String(item.plan), device: String(item.device),
       expires: formatExpiry(item.expires, item.remaining_uses), activatedAt: item.activated_at ? String(item.activated_at) : undefined, status: licenseStatus(String(item.status)),
     }));
     const nextDevices: DeviceRow[] = body.devices.map((item: Record<string, unknown>) => ({
@@ -300,7 +304,7 @@ export default function Home() {
 
   async function openBatchModal() {
     if (!currentProject) return;
-    setModal("batch"); setPlansLoading(true); setPlans([]); setBatchPlanId(""); setBatchMaxDevices(1);
+    setModal("batch"); setGeneratedCodes([]); setPlansLoading(true); setPlans([]); setBatchPlanId(""); setBatchMaxDevices(1);
     try {
       const response = await fetch(`/api/admin/plans?project_id=${encodeURIComponent(currentProject.id)}`, { cache: "no-store" });
       const body = await response.json();
@@ -333,16 +337,60 @@ export default function Home() {
     const planId = String(form.get("plan_id") || "");
     const plan = plans.find((item) => item.id === planId)?.name;
     if (!planId || !plan) { showToast("请选择有效的授权套餐"); return; }
-    setBusyLabel("正在安全生成卡密");
+    setBusyLabel("正在生成卡密");
     try {
       const response = await fetch("/api/admin/licenses/generate", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ project_id: currentProject.id, plan_id: planId, amount, prefix: form.get("prefix"), max_devices: Number(form.get("max_devices") || 1) }) });
       const body = await response.json();
       if (!response.ok) throw new Error(body.message || "生成卡密失败");
-      const generated: LicenseRow[] = body.licenses.map((item: { id: string; code: string; masked: string }) => ({ id: item.id, code: item.masked || maskClientCode(item.code), project: currentProject.name, plan, device: "未绑定", expires: "激活后开始计时", status: "未激活" }));
+      const codes: string[] = Array.isArray(body.codes) ? body.codes.map(String) : [];
+      const generated: LicenseRow[] = body.licenses.map((item: { id: string; code: string }) => ({ id: item.id, planId, code: item.code, project: currentProject.name, plan, device: "未绑定", expires: "激活后开始计时", status: "未激活" }));
       setLicenses((items) => [...generated, ...items]);
-      downloadCodes(body.codes, `${currentProject.code}-${body.batch_id}.txt`);
-      setModal(null); setActiveNav("licenses"); showToast(`已安全生成并下载 ${amount} 张卡密`);
+      setGeneratedCodes(codes);
+      showToast(`已生成 ${codes.length} 张卡密，请复制保存`);
     } catch (error) { showToast(error instanceof Error ? error.message : "生成卡密失败"); }
+    finally { setBusyLabel(""); }
+  }
+
+  async function copyGeneratedCodes() {
+    try {
+      await navigator.clipboard.writeText(generatedCodes.join("\n"));
+      showToast(`已复制 ${generatedCodes.length} 张卡密`);
+    } catch { showToast("复制失败，请手动选择卡密内容"); }
+  }
+
+  function closeMainModal() {
+    setGeneratedCodes([]);
+    setModal(null);
+  }
+
+  async function openLicensePlanEditor(row: LicenseRow) {
+    if (!row.id || !currentProject) return;
+    setLicensePlanTarget(row); setLicensePlanId(row.planId ?? ""); setPlansLoading(true); setPlans([]);
+    try {
+      const response = await fetch(`/api/admin/plans?project_id=${encodeURIComponent(currentProject.id)}`, { cache: "no-store" });
+      const body = await response.json();
+      if (!response.ok) throw new Error(body.message || "套餐加载失败");
+      const availablePlans: PlanRow[] = (body.plans ?? []).map((plan: Record<string, unknown>) => ({ id: String(plan.id), name: String(plan.name), kind: String(plan.kind), status: String(plan.status), duration_days: plan.duration_days == null ? null : Number(plan.duration_days), initial_uses: plan.initial_uses == null ? null : Number(plan.initial_uses), max_devices: Number(plan.max_devices ?? 1) })).filter((plan: PlanRow) => plan.status === "active");
+      setPlans(availablePlans);
+      setLicensePlanId((current) => availablePlans.some((plan) => plan.id === current) ? current : availablePlans.find((plan) => plan.name === row.plan)?.id ?? "");
+    } catch (error) { showToast(error instanceof Error ? error.message : "套餐加载失败"); }
+    finally { setPlansLoading(false); }
+  }
+
+  async function saveLicensePlan(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!licensePlanTarget?.id || !licensePlanId) { showToast("请选择有效套餐"); return; }
+    const selectedPlan = plans.find((plan) => plan.id === licensePlanId);
+    if (!selectedPlan) { showToast("请选择有效套餐"); return; }
+    setBusyLabel("正在更新卡密套餐");
+    try {
+      const response = await fetch("/api/admin/licenses/action", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ license_id: licensePlanTarget.id, action: "change_plan", plan_id: licensePlanId }) });
+      const body = await response.json();
+      if (!response.ok) throw new Error(body.message || "套餐更新失败");
+      setLicenses((items) => items.map((item) => item.id === licensePlanTarget.id ? { ...item, planId: body.plan.id, plan: body.plan.name, expires: formatExpiry(body.license.expires_at, body.license.remaining_uses) } : item));
+      setLicensePlanTarget(null);
+      showToast(`卡密套餐已改为「${selectedPlan.name}」`);
+    } catch (error) { showToast(error instanceof Error ? error.message : "套餐更新失败"); }
     finally { setBusyLabel(""); }
   }
 
@@ -545,7 +593,7 @@ export default function Home() {
           {contentLoading ? <section className="panel content-loading" aria-live="polite"><span className="auth-spinner"/><strong>{contentLoading}</strong><small>正在从服务器接口读取最新数据…</small></section> : <>
             {activeNav === "overview" && <Overview onNavigate={switchNav} metrics={metrics} rows={filteredLicenses} />}
             {activeNav === "projects" && <ProjectsView projects={projects} onCreate={() => setModal("project")} onSelect={(id) => { setProjectId(id); setActiveNav("overview"); void refreshDashboard("overview"); }} onEdit={setEditTarget} onToggle={(project) => project.status === "已停用" ? void updateProject(project, { status: "active" }) : setPendingConfirmation({ kind: "project-status", project, nextStatus: "disabled" })} onBulkAction={(selectedProjects, action) => action === "disable" ? setPendingConfirmation({ kind: "projects", projects: selectedProjects, action }) : void bulkChangeProjects(selectedProjects, action)} onDelete={(project) => { setDeleteTarget(project); setDeleteConfirmation(""); }} />}
-            {activeNav === "licenses" && <LicensesView rows={filteredLicenses} filter={licenseFilter} setFilter={setLicenseFilter} onGenerate={() => void openBatchModal()} onBulkAction={(rows, action) => action === "revoke" ? setPendingConfirmation({ kind: "licenses", rows, action }) : void bulkChangeLicenses(rows, action)} onAction={(row, action) => action === "revoke" ? setPendingConfirmation({ kind: "license", row, action }) : void changeLicense(row, action)} />}
+            {activeNav === "licenses" && <LicensesView rows={filteredLicenses} filter={licenseFilter} setFilter={setLicenseFilter} onGenerate={() => void openBatchModal()} onEditPlan={(row) => void openLicensePlanEditor(row)} onBulkAction={(rows, action) => action === "revoke" ? setPendingConfirmation({ kind: "licenses", rows, action }) : void bulkChangeLicenses(rows, action)} onAction={(row, action) => action === "revoke" ? setPendingConfirmation({ kind: "license", row, action }) : void changeLicense(row, action)} />}
             {activeNav === "devices" && <DevicesView projectId={currentProject.id} rows={currentDevices} onAdjust={() => switchNav("settings")} onAction={(row, action) => action === "unbind" ? setPendingConfirmation({ kind: "device", row, action }) : void changeDevice(row, action)} />}
             {activeNav === "openapi" && <OpenApiView project={currentProject} onCopy={(message) => showToast(message)}/>}
             {activeNav === "security" && <SecurityView rows={currentEvents} onConfigure={() => switchNav("settings")} />}
@@ -554,21 +602,26 @@ export default function Home() {
         </div>
       </main>
 
-      {modal && <div className="modal-layer" role="presentation" onMouseDown={(event) => event.currentTarget === event.target && setModal(null)}>
+      {modal && <div className="modal-layer" role="presentation" onMouseDown={(event) => event.currentTarget === event.target && closeMainModal()}>
         <div className="modal-card" role="dialog" aria-modal="true" aria-labelledby="modal-title">
-          <div className="modal-head"><div><span className="eyebrow">{modal === "project" ? "PROJECT" : "LICENSE BATCH"}</span><h2 id="modal-title">{modal === "project" ? "创建新项目" : "批量生成卡密"}</h2></div><button onClick={() => setModal(null)} aria-label="关闭">×</button></div>
+          <div className="modal-head"><div><span className="eyebrow">{modal === "project" ? "PROJECT" : "LICENSE BATCH"}</span><h2 id="modal-title">{modal === "project" ? "创建新项目" : generatedCodes.length ? "卡密已生成" : "批量生成卡密"}</h2></div><button onClick={closeMainModal} aria-label="关闭">×</button></div>
           {modal === "project" ? <form onSubmit={createProject}>
             <label>项目名称<input name="name" required placeholder="例如：桌面数据助手" autoFocus /></label>
             <label>项目编码<input name="code" required placeholder="DESKTOP-APP" pattern="[A-Za-z0-9-]+" /></label>
             <label>初始环境<CustomSelect name="environment" defaultValue="testing" options={environmentOptions} /></label>
             <p className="form-hint">创建后将自动生成公开 Project ID，项目数据与其他项目完全隔离。</p>
             <div className="modal-actions"><button type="button" className="button secondary" onClick={() => setModal(null)}>取消</button><button className="button primary">创建项目</button></div>
-          </form> : <form onSubmit={generateBatch}>
+          </form> : generatedCodes.length ? <section className="generated-result">
+            <div className="generated-result-summary"><strong>{generatedCodes.length} 张完整卡密</strong><span>以下内容为明文，可直接选择或一键复制。</span></div>
+            <textarea className="generated-code-area" aria-label="已生成的完整卡密" value={generatedCodes.join("\n")} readOnly spellCheck={false} rows={Math.min(12, Math.max(5, generatedCodes.length))} />
+            <p className="generated-result-warning">关闭后无法再次查看完整卡密，请先复制并妥善保存。</p>
+            <div className="modal-actions"><button type="button" className="button secondary" onClick={() => { setActiveNav("licenses"); closeMainModal(); }}>完成</button><button type="button" className="button primary" onClick={() => void copyGeneratedCodes()}>复制全部</button></div>
+          </section> : <form onSubmit={generateBatch}>
             <label>所属项目<input value={currentProject.name} readOnly /></label>
             <label>卡类型<CustomSelect name="plan_id" value={batchPlanId} disabled={plansLoading || !plans.length} placeholder={plansLoading ? "正在加载卡类型…" : plans.length ? "请选择天卡、月卡或年卡" : "当前项目暂无可用卡类型"} options={plans.map((plan) => ({ value: plan.id, label: plan.name }))} onChange={(value) => { setBatchPlanId(value); setBatchMaxDevices(plans.find((plan) => plan.id === value)?.max_devices ?? 1); }} /></label>
             <div className="form-grid"><label>生成数量<input name="amount" type="number" defaultValue="100" min="1" max="1000" /></label><label>每张卡设备上限<input name="max_devices" type="number" value={batchMaxDevices} min="1" max="20" onChange={(event) => setBatchMaxDevices(Math.max(1, Math.min(20, Number(event.target.value) || 1)))} /></label></div>
             <label>卡密前缀（选填）<input name="prefix" maxLength={8} placeholder="留空后自动随机生成" autoComplete="off" /></label>
-            <p className="form-hint">前缀留空时由服务端随机生成。完整卡密只在生成后下载一次，后台仅保存不可逆摘要和脱敏值。</p>
+            <p className="form-hint">前缀留空时由服务端随机生成。完整卡密生成后会在页面中明文显示并支持一键复制，不会自动下载。</p>
             <div className="modal-actions"><button type="button" className="button secondary" onClick={() => setModal(null)}>取消</button><button className="button primary" disabled={plansLoading || !plans.length}>安全生成</button></div>
           </form>}
         </div>
@@ -577,6 +630,17 @@ export default function Home() {
         <div className="modal-card" role="dialog" aria-modal="true" aria-labelledby="edit-project-title">
           <div className="modal-head"><div><span className="eyebrow">PROJECT SETTINGS</span><h2 id="edit-project-title">编辑项目</h2></div><button onClick={() => setEditTarget(null)} aria-label="关闭">×</button></div>
           <form onSubmit={editProject}><label>项目名称<input name="name" defaultValue={editTarget.name} required autoFocus /></label><label>项目编码<input value={editTarget.code} readOnly /></label><label>运行环境<CustomSelect name="environment" defaultValue={editTarget.environment} options={environmentOptions} /></label><p className="form-hint">项目编码和 Project ID 创建后不可修改，避免已经接入的客户端失效。</p><div className="modal-actions"><button type="button" className="button secondary" onClick={() => setEditTarget(null)}>取消</button><button className="button primary">保存修改</button></div></form>
+        </div>
+      </div>}
+      {licensePlanTarget && <div className="modal-layer" role="presentation" onMouseDown={(event) => event.currentTarget === event.target && setLicensePlanTarget(null)}>
+        <div className="modal-card" role="dialog" aria-modal="true" aria-labelledby="edit-license-plan-title">
+          <div className="modal-head"><div><span className="eyebrow">LICENSE PLAN</span><h2 id="edit-license-plan-title">编辑卡密套餐</h2></div><button onClick={() => setLicensePlanTarget(null)} aria-label="关闭">×</button></div>
+          <form onSubmit={saveLicensePlan}>
+            <label>卡密<input value={licensePlanTarget.code} readOnly /></label>
+            <label>授权套餐<CustomSelect name="license_plan_id" value={licensePlanId} disabled={plansLoading || !plans.length} placeholder={plansLoading ? "正在加载套餐…" : plans.length ? "请选择套餐" : "当前项目暂无可用套餐"} options={plans.map((plan) => ({ value: plan.id, label: plan.name }))} onChange={setLicensePlanId} /></label>
+            <p className="form-hint">保存后立即使用新套餐规则。已激活卡密会从现在重新计算有效期或次数，现有在线会话将失效并需重新登录。</p>
+            <div className="modal-actions"><button type="button" className="button secondary" onClick={() => setLicensePlanTarget(null)}>取消</button><button className="button primary" disabled={plansLoading || !licensePlanId || licensePlanId === licensePlanTarget.planId}>保存套餐</button></div>
+          </form>
         </div>
       </div>}
       {deleteTarget && <div className="modal-layer" role="presentation" onMouseDown={(event) => event.currentTarget === event.target && setDeleteTarget(null)}>
@@ -678,7 +742,7 @@ function ProjectsView({ projects, onCreate, onSelect, onEdit, onToggle, onBulkAc
   </section>;
 }
 
-function LicensesView({ rows, filter, setFilter, onGenerate, onBulkAction, onAction }: { rows: LicenseRow[]; filter: string; setFilter: (value: string) => void; onGenerate: () => void; onBulkAction: (rows: LicenseRow[], action: "freeze" | "unfreeze" | "revoke") => void; onAction: (row: LicenseRow, action: "freeze" | "unfreeze" | "revoke") => void }) {
+function LicensesView({ rows, filter, setFilter, onGenerate, onEditPlan, onBulkAction, onAction }: { rows: LicenseRow[]; filter: string; setFilter: (value: string) => void; onGenerate: () => void; onEditPlan: (row: LicenseRow) => void; onBulkAction: (rows: LicenseRow[], action: "freeze" | "unfreeze" | "revoke") => void; onAction: (row: LicenseRow, action: "freeze" | "unfreeze" | "revoke") => void }) {
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const selectAllRef = useRef<HTMLInputElement>(null);
   const rowKeys = rows.map((row) => row.id ?? row.code);
@@ -705,7 +769,7 @@ function LicensesView({ rows, filter, setFilter, onGenerate, onBulkAction, onAct
   return <section className="panel license-panel">
     <div className="license-toolbar"><div><div className="filter-tabs">{["全部", "已激活", "未激活", "即将到期", "已冻结"].map((item) => <button key={item} className={filter === item ? "active" : ""} onClick={() => setFilter(item)}>{item}</button>)}</div><div className="selection-summary"><span>已选择 {selectedCount} 条</span><button disabled={!selectedCount} onClick={() => { onBulkAction(selectedRows, "freeze"); setSelected(new Set()); }}>批量冻结</button><button disabled={!selectedCount} onClick={() => { onBulkAction(selectedRows, "unfreeze"); setSelected(new Set()); }}>批量解冻</button><button className="danger-link" disabled={!selectedCount} onClick={() => { onBulkAction(selectedRows, "revoke"); setSelected(new Set()); }}>批量作废</button><button disabled={!selectedCount} onClick={() => setSelected(new Set())}>取消选择</button></div></div><button className="button primary compact" onClick={onGenerate}>+ 生成批次</button></div>
     <div className="table-scroll"><table className="license-table"><thead><tr><th><input ref={selectAllRef} type="checkbox" aria-label={allSelected ? "取消全选" : "全选当前列表"} checked={allSelected} onChange={toggleAll} /></th><th>卡密</th><th>所属项目</th><th>套餐</th><th>绑定设备</th><th>有效期</th><th>状态</th><th /></tr></thead><tbody>
-      {rows.map((row) => { const key = row.id ?? row.code; return <tr key={key} className={selected.has(key) ? "selected-row" : ""}><td><input type="checkbox" aria-label={`选择 ${row.code}`} checked={selected.has(key)} onChange={() => toggleRow(key)} /></td><td><code>{row.code}</code></td><td>{row.project}</td><td>{row.plan}</td><td>{row.device}</td><td>{row.expires}</td><td><StatusBadge status={row.status} /></td><td><div className="row-actions"><button onClick={() => onAction(row, row.status === "已冻结" ? "unfreeze" : "freeze")}>{row.status === "已冻结" ? "解冻" : "冻结"}</button><button className="danger-link" onClick={() => onAction(row, "revoke")}>作废</button></div></td></tr>; })}
+      {rows.map((row) => { const key = row.id ?? row.code; return <tr key={key} className={selected.has(key) ? "selected-row" : ""}><td><input type="checkbox" aria-label={`选择 ${row.code}`} checked={selected.has(key)} onChange={() => toggleRow(key)} /></td><td><code>{row.code}</code></td><td>{row.project}</td><td>{row.plan}</td><td>{row.device}</td><td>{row.expires}</td><td><StatusBadge status={row.status} /></td><td><div className="row-actions"><button onClick={() => onEditPlan(row)}>编辑套餐</button><button onClick={() => onAction(row, row.status === "已冻结" ? "unfreeze" : "freeze")}>{row.status === "已冻结" ? "解冻" : "冻结"}</button><button className="danger-link" onClick={() => onAction(row, "revoke")}>作废</button></div></td></tr>; })}
     </tbody></table></div>
     {!rows.length && <div className="empty-state"><span>⌕</span><strong>没有匹配的卡密</strong><small>换一个关键词或状态试试</small></div>}
     <div className="pagination"><span>接口返回 {rows.length} 条记录</span></div>
@@ -801,8 +865,6 @@ function licenseStatus(value: string): LicenseRow["status"] { return value === "
 function actionText(value: string) { return value === "blocked" ? "已阻断" : value === "frozen" ? "已冻结" : value === "review" ? "待确认" : "观察中"; }
 function formatExpiry(expires: unknown, uses: unknown) { if (uses !== null && uses !== undefined) return `剩余 ${Number(uses).toLocaleString()} 次`; if (!expires) return "激活后开始计时"; return new Date(String(expires)).toLocaleDateString("zh-CN"); }
 function relativeTime(value: string) { const diff = Math.max(0, Date.now() - new Date(value).getTime()); if (diff < 60000) return "刚刚"; if (diff < 3600000) return `${Math.floor(diff / 60000)} 分钟前`; if (diff < 86400000) return `${Math.floor(diff / 3600000)} 小时前`; return `${Math.floor(diff / 86400000)} 天前`; }
-function maskClientCode(code: string) { const parts = code.split("-"); return parts.length >= 4 ? `${parts[0]}-${parts[1]}-••••-${parts.at(-1)}` : code; }
-function downloadCodes(codes: string[], filename: string) { const blob = new Blob([codes.join("\n")], { type: "text/plain;charset=utf-8" }); const url = URL.createObjectURL(blob); const anchor = document.createElement("a"); anchor.href = url; anchor.download = filename; anchor.click(); URL.revokeObjectURL(url); }
 function downloadLicenseReport(rows: LicenseRow[], filename: string) { const escape = (value: string) => `"${value.replaceAll('"', '""')}"`; const csv = `\ufeff${["卡密", "项目", "套餐", "设备", "有效期", "状态"].map(escape).join(",")}\n${rows.map((row) => [row.code, row.project, row.plan, row.device, row.expires, row.status].map(escape).join(",")).join("\n")}`; const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" })); const anchor = document.createElement("a"); anchor.href = url; anchor.download = filename; anchor.click(); URL.revokeObjectURL(url); }
 
 function SettingsView({ projectId, onSaved }: { projectId: string; onSaved: (message: string) => void }) {

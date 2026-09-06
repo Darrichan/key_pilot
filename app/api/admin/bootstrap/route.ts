@@ -12,7 +12,7 @@ export async function GET(request: Request) {
     const projectIds = await projectIdsForUser(user.userId);
     if (!projectIds.length) return Response.json({ user, projects: [], licenses: [], devices: [], securityEvents: [], metrics: {} });
     const placeholders = projectIds.map(() => "?").join(",");
-    const licenses = await all<Record<string, unknown>>(`SELECT l.id, l.code_masked AS code, p.name AS project, pl.name AS plan,
+    const licenses = await all<Record<string, unknown>>(`SELECT l.id, l.plan_id, l.code_masked AS code, p.name AS project, pl.name AS plan,
       COALESCE(d.name, '未绑定') AS device, l.expires_at AS expires, l.activated_at, l.remaining_uses, l.status
       FROM licenses l JOIN projects p ON p.id = l.project_id JOIN plans pl ON pl.id = l.plan_id
       LEFT JOIN devices d ON d.license_id = l.id WHERE l.project_id IN (${placeholders})

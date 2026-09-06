@@ -35,6 +35,12 @@ test("project, card, activation and anti-replay flow", async () => {
   assert.match(batchResponse.body.prefix, /^[A-Z2-9]{4}$/);
   assert.equal(batchResponse.body.max_devices, 3);
 
+  const annualPlan = plansResponse.body.plans.find((plan) => plan.duration_days === 365);
+  const changePlan = await json("/api/admin/licenses/action", { method: "POST", body: { license_id: batchResponse.body.licenses[1].id, action: "change_plan", plan_id: annualPlan.id } });
+  assert.equal(changePlan.status, 200);
+  assert.equal(changePlan.body.plan.id, annualPlan.id);
+  assert.equal(changePlan.body.plan.name, annualPlan.name);
+
   const installationId = `install-${crypto.randomUUID()}`;
   const keyPair = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
   const publicKey = await crypto.subtle.exportKey("jwk", keyPair.publicKey);

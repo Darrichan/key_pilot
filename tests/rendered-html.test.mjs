@@ -37,12 +37,13 @@ test("server-renders the responsive administrator login page", async () => {
 });
 
 test("ships product metadata and removes temporary preview assets", async () => {
-  const [page, layout, packageJson, projectRoute, generatorRoute, bootstrapRoute] = await Promise.all([
+  const [page, layout, packageJson, projectRoute, generatorRoute, licenseActionRoute, bootstrapRoute] = await Promise.all([
     readFile(new URL("../app/page.tsx", import.meta.url), "utf8"),
     readFile(new URL("../app/layout.tsx", import.meta.url), "utf8"),
     readFile(new URL("../package.json", import.meta.url), "utf8"),
     readFile(new URL("../app/api/admin/projects/route.ts", import.meta.url), "utf8"),
     readFile(new URL("../app/api/admin/licenses/generate/route.ts", import.meta.url), "utf8"),
+    readFile(new URL("../app/api/admin/licenses/action/route.ts", import.meta.url), "utf8"),
     readFile(new URL("../app/api/admin/bootstrap/route.ts", import.meta.url), "utf8"),
   ]);
   assert.match(page, /api\/admin\/bootstrap/);
@@ -76,10 +77,18 @@ test("ships product metadata and removes temporary preview assets", async () => 
   assert.match(page, /批量停用/);
   assert.match(page, /每张卡设备上限/);
   assert.match(page, /留空后自动随机生成/);
+  assert.match(page, /复制全部/);
+  assert.match(page, /generated-code-area/);
+  assert.doesNotMatch(page, /function downloadCodes/);
+  assert.match(page, /编辑卡密套餐/);
+  assert.match(page, /action: "change_plan"/);
   assert.match(page, /device\.online \? "在线" : "离线"/);
   assert.match(projectRoute, /DEFAULT_DURATION_PLANS/);
   assert.match(generatorRoute, /requestedPrefix \|\| randomPrefix/);
   assert.match(generatorRoute, /max_devices: maxDevices/);
+  assert.match(licenseActionRoute, /body\.action === "change_plan"/);
+  assert.match(licenseActionRoute, /UPDATE licenses SET plan_id/);
+  assert.match(licenseActionRoute, /UPDATE sessions SET status = 'revoked'/);
   assert.match(bootstrapRoute, /heartbeat_seconds[\s\S]*AS online/);
   assert.match(projectRoute, /DELETE FROM licenses WHERE project_id/);
   assert.match(page, /查看接入文档/);
