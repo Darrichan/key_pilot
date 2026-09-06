@@ -1,6 +1,6 @@
 import { ApiError, jsonError, requireAdmin, requireProjectRole } from "@/lib/auth";
 import { audit, database, first, id, now } from "@/lib/database";
-import { hashLicense, maskCode, randomCode, randomPrefix } from "@/lib/crypto";
+import { encryptLicenseCode, hashLicense, maskCode, randomCode, randomPrefix } from "@/lib/crypto";
 
 export const dynamic = "force-dynamic";
 
@@ -30,8 +30,8 @@ export async function POST(request: Request) {
       const licenseId = id("lic");
       codes.push(code);
       created.push({ id: licenseId, code, masked: maskCode(code) });
-      prepared.push(database().prepare("INSERT INTO licenses(id, project_id, plan_id, batch_id, code_hash, code_masked, status, remaining_uses, max_devices, created_at, updated_at) VALUES(?, ?, ?, ?, ?, ?, 'unused', ?, ?, ?, ?)")
-        .bind(licenseId, payload.project_id, plan.id, batchId, await hashLicense(payload.project_id, code), maskCode(code), plan.initial_uses, maxDevices, timestamp, timestamp));
+      prepared.push(database().prepare("INSERT INTO licenses(id, project_id, plan_id, batch_id, code_hash, code_masked, code_ciphertext, status, remaining_uses, max_devices, created_at, updated_at) VALUES(?, ?, ?, ?, ?, ?, ?, 'unused', ?, ?, ?, ?)")
+        .bind(licenseId, payload.project_id, plan.id, batchId, await hashLicense(payload.project_id, code), maskCode(code), await encryptLicenseCode(code), plan.initial_uses, maxDevices, timestamp, timestamp));
       if (prepared.length === 50) { await database().batch(prepared.splice(0)); }
     }
     if (prepared.length) await database().batch(prepared);

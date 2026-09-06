@@ -1,3 +1,4 @@
+import { env } from "cloudflare:workers";
 import { first, id, now, run } from "./database";
 
 export function randomCode(prefix: string) {
@@ -20,6 +21,24 @@ export function maskCode(code: string) {
 
 export async function hashLicense(projectId: string, code: string) {
   return sha256(`${projectId}:${code.trim().toUpperCase()}`);
+}
+
+export async function encryptLicenseCode(code: string) {
+  const key = await licenseStorageKey();
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const encrypted = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, new TextEncoder().encode(code));
+  return `v1.${base64url(iv)}.${base64url(new Uint8Array(encrypted))}`;
+}
+
+export async function decryptLicenseCode(payload: string | null | undefined) {
+  if (!payload) return null;
+  try {
+    const [version, iv, encrypted] = payload.split(".");
+    if (version !== "v1" || !iv || !encrypted) return null;
+    const key = await licenseStorageKey();
+    const clear = await crypto.subtle.decrypt({ name: "AES-GCM", iv: fromBase64url(iv) }, key, fromBase64url(encrypted));
+    return new TextDecoder().decode(clear);
+  } catch { return null; }
 }
 
 export async function sha256(value: string) {
@@ -72,3 +91,13 @@ export async function signLease(payload: Record<string, unknown>) {
 function hex(bytes: Uint8Array) { return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join(""); }
 function base64url(bytes: Uint8Array) { return btoa(String.fromCharCode(...bytes)).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/g, ""); }
 function fromBase64url(value: string) { const padded = value.replaceAll("-", "+").replaceAll("_", "/") + "=".repeat((4 - value.length % 4) % 4); return Uint8Array.from(atob(padded), (char) => char.charCodeAt(0)); }
+
+let storageKeyPromise: Promise<CryptoKey> | null = null;
+async function licenseStorageKey() {
+  if (storageKeyPromise) return storageKeyPromise;
+  const encoded = typeof env.LICENSE_STORAGE_KEY === "string" ? env.LICENSE_STORAGE_KEY : "";
+  const bytes = encoded ? fromBase64url(encoded) : new Uint8Array();
+  if (bytes.length !== 32) throw new Error("LICENSE_STORAGE_KEY must be a 32-byte Base64URL secret");
+  storageKeyPromise = crypto.subtle.importKey("raw", bytes, { name: "AES-GCM" }, false, ["encrypt", "decrypt"]);
+  return storageKeyPromise;
+}

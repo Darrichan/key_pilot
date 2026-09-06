@@ -37,7 +37,7 @@ test("server-renders the responsive administrator login page", async () => {
 });
 
 test("ships product metadata and removes temporary preview assets", async () => {
-  const [page, layout, packageJson, projectRoute, generatorRoute, licenseActionRoute, bootstrapRoute] = await Promise.all([
+  const [page, layout, packageJson, projectRoute, generatorRoute, licenseActionRoute, bootstrapRoute, auditRoute] = await Promise.all([
     readFile(new URL("../app/page.tsx", import.meta.url), "utf8"),
     readFile(new URL("../app/layout.tsx", import.meta.url), "utf8"),
     readFile(new URL("../package.json", import.meta.url), "utf8"),
@@ -45,6 +45,7 @@ test("ships product metadata and removes temporary preview assets", async () => 
     readFile(new URL("../app/api/admin/licenses/generate/route.ts", import.meta.url), "utf8"),
     readFile(new URL("../app/api/admin/licenses/action/route.ts", import.meta.url), "utf8"),
     readFile(new URL("../app/api/admin/bootstrap/route.ts", import.meta.url), "utf8"),
+    readFile(new URL("../app/api/admin/audit/route.ts", import.meta.url), "utf8"),
   ]);
   assert.match(page, /api\/admin\/bootstrap/);
   assert.match(page, /project-table/);
@@ -82,14 +83,29 @@ test("ships product metadata and removes temporary preview assets", async () => 
   assert.doesNotMatch(page, /function downloadCodes/);
   assert.match(page, /编辑卡密套餐/);
   assert.match(page, /action: "change_plan"/);
+  assert.match(page, /编辑到期时间/);
+  assert.match(page, /action: "set_expiry"/);
+  assert.match(page, /操作日志/);
+  assert.match(page, /项目日志/);
+  assert.match(page, /卡密日志/);
+  assert.match(page, /卡密已复制/);
+  assert.match(page, /codeRecoverable/);
+  assert.match(page, /历史暗文/);
   assert.match(page, /device\.online \? "在线" : "离线"/);
   assert.match(projectRoute, /DEFAULT_DURATION_PLANS/);
   assert.match(generatorRoute, /requestedPrefix \|\| randomPrefix/);
   assert.match(generatorRoute, /max_devices: maxDevices/);
+  assert.match(generatorRoute, /encryptLicenseCode\(code\)/);
   assert.match(licenseActionRoute, /body\.action === "change_plan"/);
+  assert.match(licenseActionRoute, /body\.action === "set_expiry"/);
+  assert.match(licenseActionRoute, /license\.set_expiry/);
   assert.match(licenseActionRoute, /UPDATE licenses SET plan_id/);
   assert.match(licenseActionRoute, /UPDATE sessions SET status = 'revoked'/);
   assert.match(bootstrapRoute, /heartbeat_seconds[\s\S]*AS online/);
+  assert.match(bootstrapRoute, /decryptLicenseCode/);
+  assert.match(bootstrapRoute, /code_recoverable/);
+  assert.match(auditRoute, /resource_type IN \('project', 'license', 'license_batch'\)/);
+  assert.match(auditRoute, /AS resource_label/);
   assert.match(projectRoute, /DELETE FROM licenses WHERE project_id/);
   assert.match(page, /查看接入文档/);
   assert.match(page, /请求示例/);

@@ -50,7 +50,7 @@ export async function POST(request: Request) {
     const leaseExpires = new Date(Date.now() + 12 * 3600000).toISOString();
     await database().prepare("INSERT INTO sessions(id, project_id, app_id, license_id, device_id, token_id, status, expires_at, lease_expires_at, last_seen_at, ip_address, created_at) VALUES(?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?)")
       .bind(sessionId, body.project_id, body.app_id, license.id, deviceId, randomNonce(18), sessionExpires, leaseExpires, timestamp, request.headers.get("cf-connecting-ip"), timestamp).run();
-    const session: ActiveSession = { id: sessionId, project_id: body.project_id!, app_id: body.app_id!, license_id: license.id, device_id: deviceId, status: "active", expires_at: sessionExpires, lease_expires_at: leaseExpires, public_key_jwk: JSON.stringify(body.device_public_key), device_status: "trusted", license_status: "active", plan_name: license.plan_name, entitlements: license.entitlements };
+    const session: ActiveSession = { id: sessionId, project_id: body.project_id!, app_id: body.app_id!, license_id: license.id, device_id: deviceId, status: "active", expires_at: sessionExpires, lease_expires_at: leaseExpires, public_key_jwk: JSON.stringify(body.device_public_key), device_status: "trusted", license_status: "active", license_expires_at: expiresAt, plan_name: license.plan_name, entitlements: license.entitlements };
     return Response.json({ code: "LICENSE_ACTIVE", message: "激活成功", server_time: Math.floor(Date.now() / 1000), data: { session_id: sessionId, device_id: deviceId, license_id: license.id, expires_at: expiresAt, ...(await issueLease(session)) } });
   } catch (error) { return jsonError(error); }
 }

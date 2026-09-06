@@ -80,7 +80,7 @@ public sealed class KeyPilotClient : IDisposable
             signature = _deviceKey.Sign($"{sessionId}\n{timestamp}\n{nonce}"),
         }, cancellationToken);
         var data = response["data"]!;
-        return new LicenseSession(sessionId, "", data["lease"]!.GetValue<string>(), data["lease_expires_at"]!.GetValue<DateTimeOffset>(), data["heartbeat_seconds"]!.GetValue<int>(), data["server_key_id"]!.GetValue<string>(), data["server_public_key"]!.Deserialize<JsonElement>());
+        return new LicenseSession(sessionId, "", data["lease"]!.GetValue<string>(), data["lease_expires_at"]!.GetValue<DateTimeOffset>(), data["license_expires_at"]?.GetValue<DateTimeOffset?>(), data["heartbeat_seconds"]!.GetValue<int>(), data["server_key_id"]!.GetValue<string>(), data["server_public_key"]!.Deserialize<JsonElement>());
     }
 
     private async Task<(string Nonce, DateTimeOffset ExpiresAt)> GetChallengeAsync(CancellationToken cancellationToken)

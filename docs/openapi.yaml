@@ -207,6 +207,7 @@ components:
             device_id: { type: string }
             lease: { type: string, description: ES256 signed compact authorization lease }
             lease_expires_at: { type: string, format: date-time }
+            license_expires_at: { type: string, format: date-time, nullable: true, description: Card-code expiration; also covered by the signed lease }
             heartbeat_seconds: { type: integer }
             server_key_id: { type: string }
             server_public_key: { type: object }

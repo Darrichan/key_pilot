@@ -70,6 +70,7 @@ export const licenses = sqliteTable("licenses", {
   batchId: text("batch_id").notNull(),
   codeHash: text("code_hash").notNull(),
   codeMasked: text("code_masked").notNull(),
+  codeCiphertext: text("code_ciphertext"),
   status: text("status").notNull().default("unused"),
   activatedAt: text("activated_at"),
   expiresAt: text("expires_at"),

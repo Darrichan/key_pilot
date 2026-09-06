@@ -7,6 +7,8 @@ let adminCookie = "";
 
 test("project, card, activation and anti-replay flow", async () => {
   await authenticateAdmin();
+  const initialBootstrap = await json("/api/admin/bootstrap", { method: "GET" });
+  assert.equal(initialBootstrap.status, 200);
   const suffix = Date.now().toString(36).toUpperCase();
   const projectResponse = await json("/api/admin/projects", {
     method: "POST",
@@ -35,11 +37,28 @@ test("project, card, activation and anti-replay flow", async () => {
   assert.match(batchResponse.body.prefix, /^[A-Z2-9]{4}$/);
   assert.equal(batchResponse.body.max_devices, 3);
 
+  const bootstrap = await json("/api/admin/bootstrap", { method: "GET" });
+  assert.equal(bootstrap.status, 200);
+  const visibleLicense = bootstrap.body.licenses.find((license) => license.id === batchResponse.body.licenses[0].id);
+  assert.equal(visibleLicense.code, batchResponse.body.codes[0]);
+  assert.equal(visibleLicense.code_recoverable, true);
+
   const annualPlan = plansResponse.body.plans.find((plan) => plan.duration_days === 365);
   const changePlan = await json("/api/admin/licenses/action", { method: "POST", body: { license_id: batchResponse.body.licenses[1].id, action: "change_plan", plan_id: annualPlan.id } });
   assert.equal(changePlan.status, 200);
   assert.equal(changePlan.body.plan.id, annualPlan.id);
   assert.equal(changePlan.body.plan.name, annualPlan.name);
+
+  const manualExpiry = new Date(Date.now() + 45 * 86400000).toISOString();
+  const changeExpiry = await json("/api/admin/licenses/action", { method: "POST", body: { license_id: batchResponse.body.licenses[1].id, action: "set_expiry", expires_at: manualExpiry } });
+  assert.equal(changeExpiry.status, 200);
+  assert.equal(changeExpiry.body.license.expires_at, manualExpiry);
+
+  const audit = await json(`/api/admin/audit?project_id=${encodeURIComponent(project.id)}`, { method: "GET" });
+  assert.equal(audit.status, 200);
+  assert.ok(audit.body.logs.some((entry) => entry.action === "project.create"));
+  assert.ok(audit.body.logs.some((entry) => entry.action === "license.generate"));
+  assert.ok(audit.body.logs.some((entry) => entry.action === "license.set_expiry"));
 
   const installationId = `install-${crypto.randomUUID()}`;
   const keyPair = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);

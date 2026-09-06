@@ -29,6 +29,13 @@
       "when": 1788648447771,
       "tag": "0003_mushy_leo",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "6",
+      "when": 1788679739022,
+      "tag": "0004_colossal_hiroim",
+      "breakpoints": true
     }
   ]
 }

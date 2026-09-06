@@ -9,7 +9,9 @@ persistent D1-compatible data directory. Nginx exposes one HTTPS origin:
 - Failed logins are rate limited and passwords are stored as PBKDF2 hashes.
 
 Create `deploy/secrets/.dev.vars` before the first start with
-`ADMIN_USERNAME`, `ADMIN_INITIAL_PASSWORD`, and `ADMIN_USER_ID`. After the
+`ADMIN_USERNAME`, `ADMIN_INITIAL_PASSWORD`, `ADMIN_USER_ID`, and a random
+32-byte Base64URL `LICENSE_STORAGE_KEY`. The license key encrypts recoverable
+card codes at rest and must be backed up without exposing it to clients. After the
 first successful login provisions the account, remove `ADMIN_INITIAL_PASSWORD`
 from that file and restart the container.
 

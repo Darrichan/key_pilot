@@ -28,7 +28,7 @@ async function initializeDatabase() {
     `CREATE INDEX IF NOT EXISTS idx_plans_project_status ON plans(project_id, status)`,
     `CREATE TABLE IF NOT EXISTS license_batches (id TEXT PRIMARY KEY, project_id TEXT NOT NULL, plan_id TEXT NOT NULL, prefix TEXT NOT NULL, quantity INTEGER NOT NULL, created_by TEXT NOT NULL, created_at TEXT NOT NULL)`,
     `CREATE INDEX IF NOT EXISTS idx_license_batches_project_created ON license_batches(project_id, created_at)`,
-    `CREATE TABLE IF NOT EXISTS licenses (id TEXT PRIMARY KEY, project_id TEXT NOT NULL, plan_id TEXT NOT NULL, batch_id TEXT NOT NULL, code_hash TEXT NOT NULL, code_masked TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'unused', activated_at TEXT, expires_at TEXT, remaining_uses INTEGER, max_devices INTEGER NOT NULL DEFAULT 1, note TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)`,
+    `CREATE TABLE IF NOT EXISTS licenses (id TEXT PRIMARY KEY, project_id TEXT NOT NULL, plan_id TEXT NOT NULL, batch_id TEXT NOT NULL, code_hash TEXT NOT NULL, code_masked TEXT NOT NULL, code_ciphertext TEXT, status TEXT NOT NULL DEFAULT 'unused', activated_at TEXT, expires_at TEXT, remaining_uses INTEGER, max_devices INTEGER NOT NULL DEFAULT 1, note TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)`,
     `CREATE UNIQUE INDEX IF NOT EXISTS idx_licenses_project_hash ON licenses(project_id, code_hash)`,
     `CREATE INDEX IF NOT EXISTS idx_licenses_project_status_created ON licenses(project_id, status, created_at)`,
     `CREATE TABLE IF NOT EXISTS devices (id TEXT PRIMARY KEY, project_id TEXT NOT NULL, license_id TEXT NOT NULL, installation_id TEXT NOT NULL, name TEXT NOT NULL, public_key_jwk TEXT NOT NULL, fingerprint_hash TEXT NOT NULL, platform TEXT NOT NULL DEFAULT 'windows', os_version TEXT, status TEXT NOT NULL DEFAULT 'trusted', last_seen_at TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)`,
@@ -55,6 +55,11 @@ async function initializeDatabase() {
     `CREATE INDEX IF NOT EXISTS idx_admin_sessions_admin_expiry ON admin_sessions(admin_id, expires_at)`,
   ];
   for (const sql of statements) await db.prepare(sql).run();
+  const licenseColumns = await db.prepare("PRAGMA table_info(licenses)").all<{ name: string }>();
+  if (!licenseColumns.results.some((column) => column.name === "code_ciphertext")) {
+    try { await db.prepare("ALTER TABLE licenses ADD COLUMN code_ciphertext TEXT").run(); }
+    catch (error) { if (!String(error).toLowerCase().includes("duplicate column")) throw error; }
+  }
   await db.prepare("PRAGMA optimize").run();
 }
 

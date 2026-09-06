@@ -1,4 +1,5 @@
 import { jsonError, projectIdsForUser, requireAdmin } from "@/lib/auth";
+import { decryptLicenseCode } from "@/lib/crypto";
 import { all, first } from "@/lib/database";
 import { ensureStarterData, projectSummary } from "@/lib/seed";
 
@@ -12,11 +13,17 @@ export async function GET(request: Request) {
     const projectIds = await projectIdsForUser(user.userId);
     if (!projectIds.length) return Response.json({ user, projects: [], licenses: [], devices: [], securityEvents: [], metrics: {} });
     const placeholders = projectIds.map(() => "?").join(",");
-    const licenses = await all<Record<string, unknown>>(`SELECT l.id, l.plan_id, l.code_masked AS code, p.name AS project, pl.name AS plan,
+    const licenseRows = await all<Record<string, unknown>>(`SELECT l.id, l.plan_id, l.code_masked, l.code_ciphertext, p.name AS project, pl.name AS plan,
       COALESCE(d.name, '未绑定') AS device, l.expires_at AS expires, l.activated_at, l.remaining_uses, l.status
       FROM licenses l JOIN projects p ON p.id = l.project_id JOIN plans pl ON pl.id = l.plan_id
       LEFT JOIN devices d ON d.license_id = l.id WHERE l.project_id IN (${placeholders})
       ORDER BY l.created_at DESC LIMIT 100`, ...projectIds);
+    const licenses = await Promise.all(licenseRows.map(async (license) => {
+      const clearCode = await decryptLicenseCode(typeof license.code_ciphertext === "string" ? license.code_ciphertext : null);
+      const safeLicense = { ...license };
+      delete safeLicense.code_ciphertext;
+      return { ...safeLicense, code: clearCode ?? license.code_masked, code_recoverable: Boolean(clearCode) };
+    }));
     const devices = await all<Record<string, unknown>>(`SELECT d.id, d.name, d.installation_id, p.name AS project, d.platform, d.os_version,
       d.status AS risk, d.last_seen_at,
       CASE WHEN d.status != 'blocked'

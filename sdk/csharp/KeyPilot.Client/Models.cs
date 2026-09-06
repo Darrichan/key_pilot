@@ -22,6 +22,7 @@ public sealed record LicenseSession(
     [property: JsonPropertyName("device_id")] string DeviceId,
     [property: JsonPropertyName("lease")] string Lease,
     [property: JsonPropertyName("lease_expires_at")] DateTimeOffset LeaseExpiresAt,
+    [property: JsonPropertyName("license_expires_at")] DateTimeOffset? LicenseExpiresAt,
     [property: JsonPropertyName("heartbeat_seconds")] int HeartbeatSeconds,
     [property: JsonPropertyName("server_key_id")] string ServerKeyId,
     [property: JsonPropertyName("server_public_key")] JsonElement ServerPublicKey);

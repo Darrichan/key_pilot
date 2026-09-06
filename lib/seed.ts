@@ -1,5 +1,5 @@
 import { all, database, first, id, now } from "./database";
-import { hashLicense, maskCode } from "./crypto";
+import { encryptLicenseCode, hashLicense, maskCode } from "./crypto";
 
 const colors = ["#2764ff", "#7c4dff", "#0ca678"];
 
@@ -35,8 +35,8 @@ export async function ensureStarterData(userId: string) {
       const licenseId = id("lic");
       const status = card === 1 ? "unused" : card === 3 ? "frozen" : "active";
       const expires = status === "active" && seed.duration ? new Date(Date.now() + (card === 2 ? 7 : 300) * 86400000).toISOString() : null;
-      await database().prepare("INSERT INTO licenses(id, project_id, plan_id, batch_id, code_hash, code_masked, status, activated_at, expires_at, remaining_uses, max_devices, created_at, updated_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)")
-        .bind(licenseId, projectId, planId, batchId, await hashLicense(projectId, code), maskCode(code), status, status === "active" ? timestamp : null, expires, seed.duration ? null : 368, timestamp, timestamp).run();
+      await database().prepare("INSERT INTO licenses(id, project_id, plan_id, batch_id, code_hash, code_masked, code_ciphertext, status, activated_at, expires_at, remaining_uses, max_devices, created_at, updated_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)")
+        .bind(licenseId, projectId, planId, batchId, await hashLicense(projectId, code), maskCode(code), await encryptLicenseCode(code), status, status === "active" ? timestamp : null, expires, seed.duration ? null : 368, timestamp, timestamp).run();
       if (status === "active") {
         const deviceId = id("dev");
         await database().prepare("INSERT INTO devices(id, project_id, license_id, installation_id, name, public_key_jwk, fingerprint_hash, platform, os_version, status, last_seen_at, created_at, updated_at) VALUES(?, ?, ?, ?, ?, '{}', ?, ?, ?, 'trusted', ?, ?, ?)")

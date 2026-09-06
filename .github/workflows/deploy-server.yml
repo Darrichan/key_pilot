@@ -41,6 +41,13 @@ jobs:
             *) echo "Refusing unexpected deployment directory: $repo_root" >&2; exit 1 ;;
           esac
 
+          secret_file="$compose_dir/secrets/.dev.vars"
+          if ! grep -q '^LICENSE_STORAGE_KEY=' "$secret_file"; then
+            storage_key=$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\n')
+            printf '\nLICENSE_STORAGE_KEY=%s\n' "$storage_key" >> "$secret_file"
+            chmod 600 "$secret_file"
+          fi
+
           release_dir=$(mktemp -d)
           trap 'rm -rf "$release_dir"' EXIT
           git clone --depth 1 https://github.com/Darrichan/key_pilot.git "$release_dir/repo"

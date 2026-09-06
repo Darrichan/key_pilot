@@ -2,7 +2,7 @@
 
 import { FormEvent, useEffect, useId, useMemo, useRef, useState } from "react";
 
-type NavKey = "overview" | "projects" | "licenses" | "devices" | "openapi" | "security" | "settings";
+type NavKey = "overview" | "projects" | "licenses" | "devices" | "openapi" | "logs" | "security" | "settings";
 
 type Project = {
   id: string;
@@ -20,16 +20,20 @@ type LicenseRow = {
   id?: string;
   planId?: string;
   code: string;
+  codeRecoverable?: boolean;
   project: string;
   plan: string;
   device: string;
   expires: string;
+  expiresAt?: string | null;
+  remainingUses?: number | null;
   activatedAt?: string;
   status: "已激活" | "未激活" | "即将到期" | "已冻结";
 };
 
 type DeviceRow = { id?: string; name: string; owner?: string; project: string; os: string; seen: string; risk: string; online: boolean };
 type SecurityRow = { id?: string; level: string; title: string; meta: string; time: string; action: string };
+type AuditLogRow = { id: string; action: string; resourceType: string; resourceId?: string | null; resourceLabel: string; operator: string; detail: Record<string, unknown>; createdAt: string };
 type MetricValues = { activeLicenses: number; todayActivations: number; onlineDevices: number; riskBlocks: number };
 type ProjectSettings = { heartbeat_seconds: number; lease_hours: number; offline_grace_hours: number; max_devices: number; replay_protection: number; auto_freeze_risk: number };
 type PlanRow = { id: string; name: string; kind: string; status: string; duration_days?: number | null; initial_uses?: number | null; max_devices: number };
@@ -101,6 +105,7 @@ const navItems: { key: NavKey; label: string; icon: string }[] = [
   { key: "licenses", label: "卡密管理", icon: "⌁" },
   { key: "devices", label: "设备与会话", icon: "▣" },
   { key: "openapi", label: "OpenAPI", icon: "〈〉" },
+  { key: "logs", label: "操作日志", icon: "≡" },
   { key: "security", label: "安全中心", icon: "◇" },
   { key: "settings", label: "系统设置", icon: "⚙" },
 ];
@@ -133,6 +138,7 @@ const pageTitles: Record<NavKey, [string, string]> = {
   licenses: ["卡密管理", "生成、查询和控制全项目卡密生命周期"],
   devices: ["设备与会话", "查看在线状态、绑定设备与授权租约"],
   openapi: ["OpenAPI", "使用统一协议接入 C#、Lua 和其他语言"],
+  logs: ["操作日志", "查看当前项目和卡密的真实后台操作记录"],
   security: ["安全中心", "识别共享、重放、篡改与异常设备"],
   settings: ["系统设置", "配置平台默认策略与后台安全选项"],
 };
@@ -186,6 +192,9 @@ export default function Home() {
   const [generatedCodes, setGeneratedCodes] = useState<string[]>([]);
   const [licensePlanTarget, setLicensePlanTarget] = useState<LicenseRow | null>(null);
   const [licensePlanId, setLicensePlanId] = useState("");
+  const [expiryTarget, setExpiryTarget] = useState<LicenseRow | null>(null);
+  const [expiryDate, setExpiryDate] = useState("");
+  const [expiryPermanent, setExpiryPermanent] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<Project | null>(null);
   const [editTarget, setEditTarget] = useState<Project | null>(null);
   const [deleteConfirmation, setDeleteConfirmation] = useState("");
@@ -194,6 +203,9 @@ export default function Home() {
   const [licenseFilter, setLicenseFilter] = useState("全部");
   const [deviceRows, setDeviceRows] = useState<DeviceRow[]>([]);
   const [eventRows, setEventRows] = useState<SecurityRow[]>([]);
+  const [auditRows, setAuditRows] = useState<AuditLogRow[]>([]);
+  const [auditLoading, setAuditLoading] = useState(false);
+  const [auditError, setAuditError] = useState("");
   const [metrics, setMetrics] = useState<MetricValues>({ activeLicenses: 0, todayActivations: 0, onlineDevices: 0, riskBlocks: 0 });
   const [loading, setLoading] = useState(true);
   const [contentLoading, setContentLoading] = useState("");
@@ -223,7 +235,7 @@ export default function Home() {
         searchRef.current?.focus();
       }
       if (event.key === "Escape") {
-        setMobileMenu(false); setModal(null); setGeneratedCodes([]); setDeleteTarget(null); setEditTarget(null); setLicensePlanTarget(null); setPendingConfirmation(null);
+        setMobileMenu(false); setModal(null); setGeneratedCodes([]); setDeleteTarget(null); setEditTarget(null); setLicensePlanTarget(null); setExpiryTarget(null); setPendingConfirmation(null);
       }
     }
     window.addEventListener("keydown", handleKeyboard);
@@ -236,8 +248,9 @@ export default function Home() {
       status: project.status === "disabled" ? "已停用" : project.environment === "testing" ? "测试中" : "运行中", environment: project.environment === "production" ? "production" : "testing", color: String(project.color), appId: String(project.default_app_id || ""),
     }));
     const nextLicenses: LicenseRow[] = body.licenses.map((item: Record<string, unknown>) => ({
-      id: String(item.id), planId: String(item.plan_id), code: String(item.code), project: String(item.project), plan: String(item.plan), device: String(item.device),
-      expires: formatExpiry(item.expires, item.remaining_uses), activatedAt: item.activated_at ? String(item.activated_at) : undefined, status: licenseStatus(String(item.status)),
+      id: String(item.id), planId: String(item.plan_id), code: String(item.code), codeRecoverable: Boolean(item.code_recoverable), project: String(item.project), plan: String(item.plan), device: String(item.device),
+      expiresAt: item.expires ? String(item.expires) : null, remainingUses: item.remaining_uses == null ? null : Number(item.remaining_uses),
+      expires: formatExpiry(item.expires, item.remaining_uses, item.activated_at), activatedAt: item.activated_at ? String(item.activated_at) : undefined, status: licenseStatus(String(item.status)),
     }));
     const nextDevices: DeviceRow[] = body.devices.map((item: Record<string, unknown>) => ({
       id: String(item.id), name: String(item.name), owner: String(item.installation_id), project: String(item.project),
@@ -276,8 +289,28 @@ export default function Home() {
     return () => { alive = false; };
   }, []);
 
+  useEffect(() => {
+    if (activeNav === "logs" && projectId) void loadAuditLogs(projectId);
+  }, [activeNav, projectId]);
+
+  async function loadAuditLogs(targetProjectId: string) {
+    setAuditLoading(true); setAuditError("");
+    try {
+      const response = await fetch(`/api/admin/audit?project_id=${encodeURIComponent(targetProjectId)}&limit=200`, { cache: "no-store" });
+      const body = await response.json();
+      if (response.status === 401) { window.location.replace(`/login?return_to=${encodeURIComponent(window.location.pathname + window.location.search)}`); return; }
+      if (!response.ok) throw new Error(body.message || "操作日志加载失败");
+      setAuditRows((body.logs ?? []).map((item: Record<string, unknown>) => ({
+        id: String(item.id), action: String(item.action), resourceType: String(item.resource_type), resourceId: item.resource_id ? String(item.resource_id) : null,
+        resourceLabel: String(item.resource_label || item.resource_id || "当前项目"), operator: String(item.operator || item.user_id || "管理员"),
+        detail: parseAuditDetail(item.detail), createdAt: String(item.created_at),
+      })));
+    } catch (error) { setAuditError(error instanceof Error ? error.message : "操作日志加载失败"); }
+    finally { setAuditLoading(false); }
+  }
+
   async function refreshDashboard(key: NavKey) {
-    const labels: Record<NavKey, string> = { overview: "正在刷新概览", projects: "正在加载项目", licenses: "正在获取卡密", devices: "正在获取设备", openapi: "", security: "正在获取安全事件", settings: "" };
+    const labels: Record<NavKey, string> = { overview: "正在刷新概览", projects: "正在加载项目", licenses: "正在获取卡密", devices: "正在获取设备", openapi: "", logs: "", security: "正在获取安全事件", settings: "" };
     if (!labels[key]) return;
     setContentLoading(labels[key]);
     try {
@@ -335,15 +368,16 @@ export default function Home() {
     const form = new FormData(event.currentTarget);
     const amount = Number(form.get("amount") || 100);
     const planId = String(form.get("plan_id") || "");
-    const plan = plans.find((item) => item.id === planId)?.name;
-    if (!planId || !plan) { showToast("请选择有效的授权套餐"); return; }
+    const selectedPlan = plans.find((item) => item.id === planId);
+    const plan = selectedPlan?.name;
+    if (!planId || !plan || !selectedPlan) { showToast("请选择有效的授权套餐"); return; }
     setBusyLabel("正在生成卡密");
     try {
       const response = await fetch("/api/admin/licenses/generate", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ project_id: currentProject.id, plan_id: planId, amount, prefix: form.get("prefix"), max_devices: Number(form.get("max_devices") || 1) }) });
       const body = await response.json();
       if (!response.ok) throw new Error(body.message || "生成卡密失败");
       const codes: string[] = Array.isArray(body.codes) ? body.codes.map(String) : [];
-      const generated: LicenseRow[] = body.licenses.map((item: { id: string; code: string }) => ({ id: item.id, planId, code: item.code, project: currentProject.name, plan, device: "未绑定", expires: "激活后开始计时", status: "未激活" }));
+      const generated: LicenseRow[] = body.licenses.map((item: { id: string; code: string }) => ({ id: item.id, planId, code: item.code, codeRecoverable: true, project: currentProject.name, plan, device: "未绑定", expires: formatExpiry(null, selectedPlan.initial_uses, null), expiresAt: null, remainingUses: selectedPlan.initial_uses ?? null, status: "未激活" }));
       setLicenses((items) => [...generated, ...items]);
       setGeneratedCodes(codes);
       showToast(`已生成 ${codes.length} 张卡密，请复制保存`);
@@ -356,6 +390,12 @@ export default function Home() {
       await navigator.clipboard.writeText(generatedCodes.join("\n"));
       showToast(`已复制 ${generatedCodes.length} 张卡密`);
     } catch { showToast("复制失败，请手动选择卡密内容"); }
+  }
+
+  async function copyLicenseCode(row: LicenseRow) {
+    if (!row.codeRecoverable) { showToast("这张历史卡密只保存了哈希，无法恢复明文"); return; }
+    try { await navigator.clipboard.writeText(row.code); showToast("卡密已复制"); }
+    catch { showToast("复制失败，请手动选择卡密"); }
   }
 
   function closeMainModal() {
@@ -387,10 +427,40 @@ export default function Home() {
       const response = await fetch("/api/admin/licenses/action", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ license_id: licensePlanTarget.id, action: "change_plan", plan_id: licensePlanId }) });
       const body = await response.json();
       if (!response.ok) throw new Error(body.message || "套餐更新失败");
-      setLicenses((items) => items.map((item) => item.id === licensePlanTarget.id ? { ...item, planId: body.plan.id, plan: body.plan.name, expires: formatExpiry(body.license.expires_at, body.license.remaining_uses) } : item));
+      setLicenses((items) => items.map((item) => item.id === licensePlanTarget.id ? { ...item, planId: body.plan.id, plan: body.plan.name, expiresAt: body.license.expires_at, remainingUses: body.license.remaining_uses, expires: formatExpiry(body.license.expires_at, body.license.remaining_uses, item.activatedAt) } : item));
       setLicensePlanTarget(null);
       showToast(`卡密套餐已改为「${selectedPlan.name}」`);
     } catch (error) { showToast(error instanceof Error ? error.message : "套餐更新失败"); }
+    finally { setBusyLabel(""); }
+  }
+
+  function openExpiryEditor(row: LicenseRow) {
+    const currentDate = row.expiresAt ? new Date(row.expiresAt) : null;
+    const fallback = new Date(Date.now() + 30 * 86400000);
+    setExpiryTarget(row);
+    setExpiryDate(formatDateInput(currentDate && !Number.isNaN(currentDate.getTime()) ? currentDate : fallback));
+    setExpiryPermanent(false);
+  }
+
+  async function saveLicenseExpiry(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!expiryTarget?.id) return;
+    if (!expiryPermanent && !expiryDate) { showToast("请选择到期日期"); return; }
+    const expiresAt = expiryPermanent ? null : new Date(`${expiryDate}T23:59:59+08:00`).toISOString();
+    setBusyLabel("正在更新到期时间");
+    try {
+      const response = await fetch("/api/admin/licenses/action", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ license_id: expiryTarget.id, action: "set_expiry", expires_at: expiresAt }) });
+      const body = await response.json();
+      if (!response.ok) throw new Error(body.message || "到期时间更新失败");
+      setLicenses((items) => items.map((item) => item.id === expiryTarget.id ? {
+        ...item,
+        expiresAt: body.license.expires_at,
+        expires: formatExpiry(body.license.expires_at, item.remainingUses, item.activatedAt),
+        status: licenseStatus(String(body.license.status)),
+      } : item));
+      setExpiryTarget(null);
+      showToast(expiryPermanent ? "卡密已设为永久有效" : `卡密到期时间已改为 ${expiryDate}`);
+    } catch (error) { showToast(error instanceof Error ? error.message : "到期时间更新失败"); }
     finally { setBusyLabel(""); }
   }
 
@@ -587,15 +657,17 @@ export default function Home() {
               {activeNav === "projects" && <button className="button primary" onClick={() => setModal("project")}>+ 创建项目</button>}
               {(activeNav === "overview" || activeNav === "licenses") && <button className="button primary" onClick={() => void openBatchModal()}>+ 生成卡密</button>}
               {(activeNav === "devices" || activeNav === "security") && <button className="button primary" onClick={() => void refreshDashboard(activeNav)}>刷新数据</button>}
+              {activeNav === "logs" && <button className="button primary" disabled={auditLoading} onClick={() => void loadAuditLogs(currentProject.id)}>{auditLoading ? "正在刷新…" : "刷新日志"}</button>}
             </div>
           </section>
 
           {contentLoading ? <section className="panel content-loading" aria-live="polite"><span className="auth-spinner"/><strong>{contentLoading}</strong><small>正在从服务器接口读取最新数据…</small></section> : <>
             {activeNav === "overview" && <Overview onNavigate={switchNav} metrics={metrics} rows={filteredLicenses} />}
             {activeNav === "projects" && <ProjectsView projects={projects} onCreate={() => setModal("project")} onSelect={(id) => { setProjectId(id); setActiveNav("overview"); void refreshDashboard("overview"); }} onEdit={setEditTarget} onToggle={(project) => project.status === "已停用" ? void updateProject(project, { status: "active" }) : setPendingConfirmation({ kind: "project-status", project, nextStatus: "disabled" })} onBulkAction={(selectedProjects, action) => action === "disable" ? setPendingConfirmation({ kind: "projects", projects: selectedProjects, action }) : void bulkChangeProjects(selectedProjects, action)} onDelete={(project) => { setDeleteTarget(project); setDeleteConfirmation(""); }} />}
-            {activeNav === "licenses" && <LicensesView rows={filteredLicenses} filter={licenseFilter} setFilter={setLicenseFilter} onGenerate={() => void openBatchModal()} onEditPlan={(row) => void openLicensePlanEditor(row)} onBulkAction={(rows, action) => action === "revoke" ? setPendingConfirmation({ kind: "licenses", rows, action }) : void bulkChangeLicenses(rows, action)} onAction={(row, action) => action === "revoke" ? setPendingConfirmation({ kind: "license", row, action }) : void changeLicense(row, action)} />}
+            {activeNav === "licenses" && <LicensesView rows={filteredLicenses} filter={licenseFilter} setFilter={setLicenseFilter} onGenerate={() => void openBatchModal()} onCopy={(row) => void copyLicenseCode(row)} onEditPlan={(row) => void openLicensePlanEditor(row)} onEditExpiry={openExpiryEditor} onBulkAction={(rows, action) => action === "revoke" ? setPendingConfirmation({ kind: "licenses", rows, action }) : void bulkChangeLicenses(rows, action)} onAction={(row, action) => action === "revoke" ? setPendingConfirmation({ kind: "license", row, action }) : void changeLicense(row, action)} />}
             {activeNav === "devices" && <DevicesView projectId={currentProject.id} rows={currentDevices} onAdjust={() => switchNav("settings")} onAction={(row, action) => action === "unbind" ? setPendingConfirmation({ kind: "device", row, action }) : void changeDevice(row, action)} />}
             {activeNav === "openapi" && <OpenApiView project={currentProject} onCopy={(message) => showToast(message)}/>}
+            {activeNav === "logs" && <AuditLogsView rows={auditRows} loading={auditLoading} error={auditError} onRetry={() => void loadAuditLogs(currentProject.id)} />}
             {activeNav === "security" && <SecurityView rows={currentEvents} onConfigure={() => switchNav("settings")} />}
             {activeNav === "settings" && <SettingsView projectId={currentProject.id} onSaved={(message) => showToast(message)} />}
           </>}
@@ -640,6 +712,18 @@ export default function Home() {
             <label>授权套餐<CustomSelect name="license_plan_id" value={licensePlanId} disabled={plansLoading || !plans.length} placeholder={plansLoading ? "正在加载套餐…" : plans.length ? "请选择套餐" : "当前项目暂无可用套餐"} options={plans.map((plan) => ({ value: plan.id, label: plan.name }))} onChange={setLicensePlanId} /></label>
             <p className="form-hint">保存后立即使用新套餐规则。已激活卡密会从现在重新计算有效期或次数，现有在线会话将失效并需重新登录。</p>
             <div className="modal-actions"><button type="button" className="button secondary" onClick={() => setLicensePlanTarget(null)}>取消</button><button className="button primary" disabled={plansLoading || !licensePlanId || licensePlanId === licensePlanTarget.planId}>保存套餐</button></div>
+          </form>
+        </div>
+      </div>}
+      {expiryTarget && <div className="modal-layer" role="presentation" onMouseDown={(event) => event.currentTarget === event.target && setExpiryTarget(null)}>
+        <div className="modal-card" role="dialog" aria-modal="true" aria-labelledby="edit-license-expiry-title">
+          <div className="modal-head"><div><span className="eyebrow">LICENSE EXPIRY</span><h2 id="edit-license-expiry-title">编辑到期时间</h2></div><button onClick={() => setExpiryTarget(null)} aria-label="关闭">×</button></div>
+          <form onSubmit={saveLicenseExpiry}>
+            <label>卡密<input value={expiryTarget.code} readOnly /></label>
+            <label>到期日期<input type="date" value={expiryDate} min={formatDateInput(new Date())} disabled={expiryPermanent} required={!expiryPermanent} onChange={(event) => setExpiryDate(event.target.value)} /></label>
+            <label className="check-row"><input type="checkbox" checked={expiryPermanent} onChange={(event) => setExpiryPermanent(event.target.checked)} />设为永久有效（清除固定到期时间）</label>
+            <p className="form-hint">按北京时间计算，所选日期当天 23:59:59 到期。保存后服务端会按新时间校验，已过期卡密设置未来日期后会恢复可用。</p>
+            <div className="modal-actions"><button type="button" className="button secondary" onClick={() => setExpiryTarget(null)}>取消</button><button className="button primary">保存到期时间</button></div>
           </form>
         </div>
       </div>}
@@ -742,7 +826,7 @@ function ProjectsView({ projects, onCreate, onSelect, onEdit, onToggle, onBulkAc
   </section>;
 }
 
-function LicensesView({ rows, filter, setFilter, onGenerate, onEditPlan, onBulkAction, onAction }: { rows: LicenseRow[]; filter: string; setFilter: (value: string) => void; onGenerate: () => void; onEditPlan: (row: LicenseRow) => void; onBulkAction: (rows: LicenseRow[], action: "freeze" | "unfreeze" | "revoke") => void; onAction: (row: LicenseRow, action: "freeze" | "unfreeze" | "revoke") => void }) {
+function LicensesView({ rows, filter, setFilter, onGenerate, onCopy, onEditPlan, onEditExpiry, onBulkAction, onAction }: { rows: LicenseRow[]; filter: string; setFilter: (value: string) => void; onGenerate: () => void; onCopy: (row: LicenseRow) => void; onEditPlan: (row: LicenseRow) => void; onEditExpiry: (row: LicenseRow) => void; onBulkAction: (rows: LicenseRow[], action: "freeze" | "unfreeze" | "revoke") => void; onAction: (row: LicenseRow, action: "freeze" | "unfreeze" | "revoke") => void }) {
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const selectAllRef = useRef<HTMLInputElement>(null);
   const rowKeys = rows.map((row) => row.id ?? row.code);
@@ -769,7 +853,7 @@ function LicensesView({ rows, filter, setFilter, onGenerate, onEditPlan, onBulkA
   return <section className="panel license-panel">
     <div className="license-toolbar"><div><div className="filter-tabs">{["全部", "已激活", "未激活", "即将到期", "已冻结"].map((item) => <button key={item} className={filter === item ? "active" : ""} onClick={() => setFilter(item)}>{item}</button>)}</div><div className="selection-summary"><span>已选择 {selectedCount} 条</span><button disabled={!selectedCount} onClick={() => { onBulkAction(selectedRows, "freeze"); setSelected(new Set()); }}>批量冻结</button><button disabled={!selectedCount} onClick={() => { onBulkAction(selectedRows, "unfreeze"); setSelected(new Set()); }}>批量解冻</button><button className="danger-link" disabled={!selectedCount} onClick={() => { onBulkAction(selectedRows, "revoke"); setSelected(new Set()); }}>批量作废</button><button disabled={!selectedCount} onClick={() => setSelected(new Set())}>取消选择</button></div></div><button className="button primary compact" onClick={onGenerate}>+ 生成批次</button></div>
     <div className="table-scroll"><table className="license-table"><thead><tr><th><input ref={selectAllRef} type="checkbox" aria-label={allSelected ? "取消全选" : "全选当前列表"} checked={allSelected} onChange={toggleAll} /></th><th>卡密</th><th>所属项目</th><th>套餐</th><th>绑定设备</th><th>有效期</th><th>状态</th><th /></tr></thead><tbody>
-      {rows.map((row) => { const key = row.id ?? row.code; return <tr key={key} className={selected.has(key) ? "selected-row" : ""}><td><input type="checkbox" aria-label={`选择 ${row.code}`} checked={selected.has(key)} onChange={() => toggleRow(key)} /></td><td><code>{row.code}</code></td><td>{row.project}</td><td>{row.plan}</td><td>{row.device}</td><td>{row.expires}</td><td><StatusBadge status={row.status} /></td><td><div className="row-actions"><button onClick={() => onEditPlan(row)}>编辑套餐</button><button onClick={() => onAction(row, row.status === "已冻结" ? "unfreeze" : "freeze")}>{row.status === "已冻结" ? "解冻" : "冻结"}</button><button className="danger-link" onClick={() => onAction(row, "revoke")}>作废</button></div></td></tr>; })}
+      {rows.map((row) => { const key = row.id ?? row.code; return <tr key={key} className={selected.has(key) ? "selected-row" : ""}><td><input type="checkbox" aria-label={`选择 ${row.code}`} checked={selected.has(key)} onChange={() => toggleRow(key)} /></td><td><div className="license-code-cell"><code>{row.code}</code>{row.codeRecoverable ? <button onClick={() => onCopy(row)}>复制</button> : <span title="历史卡密只保存了不可逆哈希，无法恢复完整内容">历史暗文</span>}</div></td><td>{row.project}</td><td>{row.plan}</td><td>{row.device}</td><td>{row.expires}</td><td><StatusBadge status={row.status} /></td><td><div className="row-actions"><button onClick={() => onEditPlan(row)}>编辑套餐</button><button onClick={() => onEditExpiry(row)}>编辑到期</button><button onClick={() => onAction(row, row.status === "已冻结" ? "unfreeze" : "freeze")}>{row.status === "已冻结" ? "解冻" : "冻结"}</button><button className="danger-link" onClick={() => onAction(row, "revoke")}>作废</button></div></td></tr>; })}
     </tbody></table></div>
     {!rows.length && <div className="empty-state"><span>⌕</span><strong>没有匹配的卡密</strong><small>换一个关键词或状态试试</small></div>}
     <div className="pagination"><span>接口返回 {rows.length} 条记录</span></div>
@@ -861,9 +945,35 @@ function SecurityView({ rows, onConfigure }: { rows: SecurityRow[]; onConfigure:
   return <div className="security-view"><section className="security-hero"><div><span className="eyebrow">SECURITY CENTER</span><h2>风险可见，授权可控</h2><p>设备签名、随机数防重放和授权状态在每次请求中交叉验证。</p></div><div className="shield-visual"><span>92</span><small>演示评分</small></div></section><section className="panel"><div className="panel-head"><div><h2>最近安全事件</h2><p>当前项目共 {rows.length} 条事件，数字来自安全事件接口</p></div><button className="button secondary compact" onClick={onConfigure}>配置规则</button></div><div className="event-list">{rows.map((event) => <article key={event.id ?? event.title}><StatusBadge status={event.level} /><div><strong>{event.title}</strong><span>{event.meta}</span></div><time>{event.time}</time><b>{event.action}</b></article>)}</div>{!rows.length && <div className="empty-state"><span>◇</span><strong>暂无安全事件</strong><small>当前项目运行平稳</small></div>}</section></div>;
 }
 
+function AuditLogsView({ rows, loading, error, onRetry }: { rows: AuditLogRow[]; loading: boolean; error: string; onRetry: () => void }) {
+  const [filter, setFilter] = useState<"all" | "project" | "license">("all");
+  const visibleRows = rows.filter((row) => filter === "all" || (filter === "project" ? row.resourceType === "project" : row.resourceType === "license" || row.resourceType === "license_batch"));
+  if (loading) return <section className="panel content-loading" aria-live="polite"><span className="auth-spinner"/><strong>正在读取操作日志</strong><small>从服务器审计数据库加载真实记录…</small></section>;
+  if (error) return <section className="panel content-loading"><strong>操作日志加载失败</strong><small>{error}</small><button className="button primary compact" onClick={onRetry}>重新加载</button></section>;
+  return <section className="panel audit-panel">
+    <div className="audit-toolbar"><div className="filter-tabs">{[{ value: "all", label: "全部" }, { value: "project", label: "项目日志" }, { value: "license", label: "卡密日志" }].map((item) => <button key={item.value} className={filter === item.value ? "active" : ""} onClick={() => setFilter(item.value as typeof filter)}>{item.label}</button>)}</div><span>最近 {visibleRows.length} 条</span></div>
+    <div className="table-scroll"><table className="audit-table"><thead><tr><th>类型</th><th>操作</th><th>对象</th><th>详情</th><th>操作人</th><th>时间</th></tr></thead><tbody>{visibleRows.map((row) => <tr key={row.id}><td><span className={`audit-kind ${row.resourceType === "project" ? "project" : "license"}`}>{row.resourceType === "project" ? "项目" : "卡密"}</span></td><td><strong>{auditActionText(row.action)}</strong></td><td><code>{row.resourceLabel}</code></td><td>{auditDetailText(row)}</td><td>{row.operator}</td><td><time title={new Date(row.createdAt).toLocaleString("zh-CN")}>{relativeTime(row.createdAt)}</time></td></tr>)}</tbody></table></div>
+    {!visibleRows.length && <div className="empty-state"><span>≡</span><strong>暂无操作日志</strong><small>后续项目和卡密操作会自动记录在这里</small></div>}
+    <div className="pagination"><span>日志由服务器审计数据库提供，最多显示最近 200 条</span></div>
+  </section>;
+}
+
 function licenseStatus(value: string): LicenseRow["status"] { return value === "active" ? "已激活" : value === "frozen" || value === "revoked" ? "已冻结" : value === "expired" ? "即将到期" : "未激活"; }
 function actionText(value: string) { return value === "blocked" ? "已阻断" : value === "frozen" ? "已冻结" : value === "review" ? "待确认" : "观察中"; }
-function formatExpiry(expires: unknown, uses: unknown) { if (uses !== null && uses !== undefined) return `剩余 ${Number(uses).toLocaleString()} 次`; if (!expires) return "激活后开始计时"; return new Date(String(expires)).toLocaleDateString("zh-CN"); }
+function formatExpiry(expires: unknown, uses: unknown, activatedAt?: unknown) { const date = expires ? new Date(String(expires)).toLocaleDateString("zh-CN") : ""; if (uses !== null && uses !== undefined) return `${date ? `${date} · ` : ""}剩余 ${Number(uses).toLocaleString()} 次`; if (date) return date; return activatedAt ? "永久有效" : "激活后开始计时"; }
+function formatDateInput(value: Date) { const offset = value.getTimezoneOffset() * 60000; return new Date(value.getTime() - offset).toISOString().slice(0, 10); }
+function parseAuditDetail(value: unknown): Record<string, unknown> { if (value && typeof value === "object") return value as Record<string, unknown>; try { const parsed = JSON.parse(String(value || "{}")); return parsed && typeof parsed === "object" ? parsed : {}; } catch { return {}; } }
+function auditActionText(action: string) { return ({ "project.create": "创建项目", "project.update": "编辑项目", "project.enable": "启用项目", "project.disable": "停用项目", "project.delete": "删除项目", "license.generate": "生成卡密", "license.freeze": "冻结卡密", "license.unfreeze": "解冻卡密", "license.revoke": "作废卡密", "license.change_plan": "修改套餐", "license.set_expiry": "修改到期时间" } as Record<string, string>)[action] ?? action; }
+function auditDetailText(row: AuditLogRow) {
+  const detail = row.detail;
+  if (row.action === "license.generate") return `生成 ${Number(detail.quantity ?? 0).toLocaleString()} 张，前缀 ${String(detail.prefix || "随机")}，设备上限 ${String(detail.max_devices ?? 1)}`;
+  if (row.action === "license.set_expiry") return detail.expires_at ? `到期时间改为 ${new Date(String(detail.expires_at)).toLocaleString("zh-CN")}` : "已设为永久有效";
+  if (row.action === "license.change_plan") return detail.plan_name ? `套餐改为 ${String(detail.plan_name)}` : "已切换授权套餐";
+  if (row.action === "project.create") return `创建项目 ${String(detail.name || row.resourceLabel)}${detail.code ? `（${String(detail.code)}）` : ""}`;
+  if (row.action === "project.update") { const parts = [detail.name ? `名称：${String(detail.name)}` : "", detail.environment ? `环境：${detail.environment === "production" ? "正式" : "测试"}` : "", detail.status ? `状态：${detail.status === "active" ? "启用" : "停用"}` : ""].filter(Boolean); return parts.join("，") || "项目设置已修改"; }
+  if (row.action === "project.enable" || row.action === "project.disable") return detail.bulk ? "通过批量操作执行" : "项目状态已更新";
+  return "操作已执行并写入审计记录";
+}
 function relativeTime(value: string) { const diff = Math.max(0, Date.now() - new Date(value).getTime()); if (diff < 60000) return "刚刚"; if (diff < 3600000) return `${Math.floor(diff / 60000)} 分钟前`; if (diff < 86400000) return `${Math.floor(diff / 3600000)} 小时前`; return `${Math.floor(diff / 86400000)} 天前`; }
 function downloadLicenseReport(rows: LicenseRow[], filename: string) { const escape = (value: string) => `"${value.replaceAll('"', '""')}"`; const csv = `\ufeff${["卡密", "项目", "套餐", "设备", "有效期", "状态"].map(escape).join(",")}\n${rows.map((row) => [row.code, row.project, row.plan, row.device, row.expires, row.status].map(escape).join(",")).join("\n")}`; const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" })); const anchor = document.createElement("a"); anchor.href = url; anchor.download = filename; anchor.click(); URL.revokeObjectURL(url); }
 

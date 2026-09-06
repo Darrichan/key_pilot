@@ -1,5 +1,5 @@
 import { ApiError, jsonError } from "@/lib/auth";
-import { database, ensureDatabase, first, id, now } from "@/lib/database";
+import { database, ensureDatabase, first, id, now, run } from "@/lib/database";
 import { randomNonce, verifyDeviceSignature, withinClockWindow } from "@/lib/crypto";
 import { ActiveSession, consumeChallenge, issueLease, requireActiveProjectApp } from "@/lib/license-api";
 
@@ -15,11 +15,16 @@ export async function POST(request: Request) {
     if (compareVersions(body.client_version ?? "0.0.0", app.min_version) < 0) throw new ApiError(426, "APP_VERSION_BLOCKED", `客户端版本过旧，最低版本为 ${app.min_version}`);
     await consumeChallenge(body.project_id, body.app_id, body.installation_id, body.nonce);
     const binding = await first<ActiveSession & { installation_id: string }>(`SELECT '' AS id, d.project_id, ? AS app_id, d.license_id, d.id AS device_id, 'active' AS status, '' AS expires_at, '' AS lease_expires_at,
-      d.public_key_jwk, d.status AS device_status, l.status AS license_status, pl.name AS plan_name, pl.entitlements, d.installation_id
+      d.public_key_jwk, d.status AS device_status, l.status AS license_status, l.expires_at AS license_expires_at, pl.name AS plan_name, pl.entitlements, d.installation_id
       FROM devices d JOIN licenses l ON l.id = d.license_id JOIN plans pl ON pl.id = l.plan_id
       WHERE d.project_id = ? AND d.installation_id = ? ORDER BY d.updated_at DESC LIMIT 1`, body.app_id, body.project_id, body.installation_id);
     if (!binding) throw new ApiError(404, "DEVICE_NOT_BOUND", "设备尚未激活");
     if (binding.device_status !== "trusted" || binding.license_status !== "active") throw new ApiError(403, "LICENSE_UNAVAILABLE", "设备或卡密当前不可用");
+    if (binding.license_expires_at && new Date(binding.license_expires_at) <= new Date()) {
+      await run("UPDATE licenses SET status = 'expired', updated_at = ? WHERE id = ?", now(), binding.license_id);
+      await run("UPDATE sessions SET status = 'revoked' WHERE license_id = ? AND status = 'active'", binding.license_id);
+      throw new ApiError(403, "LICENSE_EXPIRED", "卡密已过期");
+    }
     const canonical = `${body.project_id}\n${body.app_id}\n${body.installation_id}\n${body.nonce}\n${body.timestamp}`;
     if (!await verifyDeviceSignature(JSON.parse(binding.public_key_jwk), canonical, body.signature)) throw new ApiError(401, "SIGNATURE_INVALID", "设备签名无效");
     const timestamp = now();

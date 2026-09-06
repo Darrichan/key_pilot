@@ -1,0 +1,1 @@
+ALTER TABLE `licenses` ADD `code_ciphertext` text;
