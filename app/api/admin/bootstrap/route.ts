@@ -18,14 +18,22 @@ export async function GET(request: Request) {
       LEFT JOIN devices d ON d.license_id = l.id WHERE l.project_id IN (${placeholders})
       ORDER BY l.created_at DESC LIMIT 100`, ...projectIds);
     const devices = await all<Record<string, unknown>>(`SELECT d.id, d.name, d.installation_id, p.name AS project, d.platform, d.os_version,
-      d.status AS risk, d.last_seen_at FROM devices d JOIN projects p ON p.id = d.project_id
+      d.status AS risk, d.last_seen_at,
+      CASE WHEN d.status != 'blocked'
+        AND unixepoch(d.last_seen_at) >= unixepoch('now') - MAX(60, COALESCE(ps.heartbeat_seconds, 180) * 2)
+        AND EXISTS(SELECT 1 FROM sessions s WHERE s.device_id = d.id AND s.status = 'active' AND s.expires_at > datetime('now'))
+      THEN 1 ELSE 0 END AS online
+      FROM devices d JOIN projects p ON p.id = d.project_id LEFT JOIN project_settings ps ON ps.project_id = d.project_id
       WHERE d.project_id IN (${placeholders}) ORDER BY d.last_seen_at DESC LIMIT 100`, ...projectIds);
     const securityEvents = await all<Record<string, unknown>>(`SELECT e.id, e.level, e.title, e.detail, e.action, e.created_at, p.name AS project
       FROM security_events e JOIN projects p ON p.id = e.project_id WHERE e.project_id IN (${placeholders}) ORDER BY e.created_at DESC LIMIT 50`, ...projectIds);
     const metrics = await first<Record<string, unknown>>(`SELECT
       (SELECT COUNT(*) FROM licenses WHERE project_id IN (${placeholders}) AND status = 'active') AS active_licenses,
       (SELECT COUNT(*) FROM licenses WHERE project_id IN (${placeholders}) AND activated_at >= datetime('now','-1 day')) AS today_activations,
-      (SELECT COUNT(*) FROM sessions WHERE project_id IN (${placeholders}) AND status = 'active' AND expires_at > datetime('now')) AS online_devices,
+      (SELECT COUNT(*) FROM devices d LEFT JOIN project_settings ps ON ps.project_id = d.project_id
+        WHERE d.project_id IN (${placeholders}) AND d.status != 'blocked'
+        AND unixepoch(d.last_seen_at) >= unixepoch('now') - MAX(60, COALESCE(ps.heartbeat_seconds, 180) * 2)
+        AND EXISTS(SELECT 1 FROM sessions s WHERE s.device_id = d.id AND s.status = 'active' AND s.expires_at > datetime('now'))) AS online_devices,
       (SELECT COUNT(*) FROM security_events WHERE project_id IN (${placeholders}) AND action = 'blocked' AND created_at >= datetime('now','-1 day')) AS risk_blocks`, ...projectIds, ...projectIds, ...projectIds, ...projectIds);
     return Response.json({ user, projects, licenses, devices, securityEvents, metrics });
   } catch (error) { return jsonError(error); }

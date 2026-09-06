@@ -15,12 +15,25 @@ test("project, card, activation and anti-replay flow", async () => {
   assert.equal(projectResponse.status, 201);
   const { project, app_id: appId } = projectResponse.body;
 
+  const plansResponse = await json(`/api/admin/plans?project_id=${encodeURIComponent(project.id)}`, { method: "GET" });
+  assert.equal(plansResponse.status, 200);
+  assert.deepEqual(new Set(plansResponse.body.plans.filter((plan) => plan.kind === "duration").map((plan) => plan.duration_days)), new Set([1, 30, 365]));
+
+  const bulkDisable = await json("/api/admin/projects/bulk", { method: "POST", body: { project_ids: [project.id], action: "disable" } });
+  assert.equal(bulkDisable.status, 200);
+  assert.equal(bulkDisable.body.affected, 1);
+  const bulkEnable = await json("/api/admin/projects/bulk", { method: "POST", body: { project_ids: [project.id], action: "enable" } });
+  assert.equal(bulkEnable.status, 200);
+  assert.equal(bulkEnable.body.affected, 1);
+
   const batchResponse = await json("/api/admin/licenses/generate", {
     method: "POST",
-    body: { project_id: project.id, amount: 2, prefix: "TEST" },
+    body: { project_id: project.id, amount: 2, prefix: "", max_devices: 3 },
   });
   assert.equal(batchResponse.status, 201);
   assert.equal(batchResponse.body.codes.length, 2);
+  assert.match(batchResponse.body.prefix, /^[A-Z2-9]{4}$/);
+  assert.equal(batchResponse.body.max_devices, 3);
 
   const installationId = `install-${crypto.randomUUID()}`;
   const keyPair = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
@@ -70,6 +83,9 @@ test("project, card, activation and anti-replay flow", async () => {
   const deletion = await json("/api/admin/projects", { method: "DELETE", body: { project_id: project.id, confirmation_code: project.code } });
   assert.equal(deletion.status, 200);
   assert.equal(deletion.body.deleted.id, project.id);
+  const deletedLicenseAction = await json("/api/admin/licenses/action", { method: "POST", body: { license_id: batchResponse.body.licenses[1].id, action: "freeze" } });
+  assert.equal(deletedLicenseAction.status, 404);
+  assert.equal(deletedLicenseAction.body.code, "LICENSE_NOT_FOUND");
   const deletedProjectChallenge = await json("/api/v1/session/challenge", { method: "POST", body: { project_id: project.id, app_id: appId, installation_id: `${installationId}-deleted` } });
   assert.equal(deletedProjectChallenge.status, 404);
 });

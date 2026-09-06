@@ -1,6 +1,6 @@
 "use client";
 
-import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
+import { FormEvent, useEffect, useId, useMemo, useRef, useState } from "react";
 
 type NavKey = "overview" | "projects" | "licenses" | "devices" | "openapi" | "security" | "settings";
 
@@ -27,16 +27,72 @@ type LicenseRow = {
   status: "已激活" | "未激活" | "即将到期" | "已冻结";
 };
 
-type DeviceRow = { id?: string; name: string; owner?: string; project: string; os: string; seen: string; risk: string };
+type DeviceRow = { id?: string; name: string; owner?: string; project: string; os: string; seen: string; risk: string; online: boolean };
 type SecurityRow = { id?: string; level: string; title: string; meta: string; time: string; action: string };
 type MetricValues = { activeLicenses: number; todayActivations: number; onlineDevices: number; riskBlocks: number };
 type ProjectSettings = { heartbeat_seconds: number; lease_hours: number; offline_grace_hours: number; max_devices: number; replay_protection: number; auto_freeze_risk: number };
-type PlanRow = { id: string; name: string; kind: string; status: string; duration_days?: number | null; initial_uses?: number | null };
+type PlanRow = { id: string; name: string; kind: string; status: string; duration_days?: number | null; initial_uses?: number | null; max_devices: number };
 type PendingConfirmation =
   | { kind: "license"; row: LicenseRow; action: "revoke" }
   | { kind: "licenses"; rows: LicenseRow[]; action: "revoke" }
   | { kind: "device"; row: DeviceRow; action: "unbind" }
-  | { kind: "project-status"; project: Project; nextStatus: "active" | "disabled" };
+  | { kind: "project-status"; project: Project; nextStatus: "active" | "disabled" }
+  | { kind: "projects"; projects: Project[]; action: "disable" };
+
+type SelectOption = { value: string; label: string; disabled?: boolean };
+
+function CustomSelect({ name, id, value, defaultValue = "", options, disabled = false, placeholder = "请选择", ariaLabel, onChange, compact = false }: {
+  name?: string;
+  id?: string;
+  value?: string;
+  defaultValue?: string;
+  options: SelectOption[];
+  disabled?: boolean;
+  placeholder?: string;
+  ariaLabel?: string;
+  onChange?: (value: string) => void;
+  compact?: boolean;
+}) {
+  const [internalValue, setInternalValue] = useState(defaultValue);
+  const [open, setOpen] = useState(false);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const generatedId = useId();
+  const currentValue = value ?? internalValue;
+  const selected = options.find((option) => option.value === currentValue);
+  const listId = `${generatedId}-listbox`;
+
+  useEffect(() => {
+    function closeOnOutsideClick(event: PointerEvent) {
+      if (!rootRef.current?.contains(event.target as Node)) setOpen(false);
+    }
+    document.addEventListener("pointerdown", closeOnOutsideClick);
+    return () => document.removeEventListener("pointerdown", closeOnOutsideClick);
+  }, []);
+
+  function choose(nextValue: string) {
+    if (value === undefined) setInternalValue(nextValue);
+    onChange?.(nextValue);
+    setOpen(false);
+  }
+
+  return <div ref={rootRef} className={`custom-select ${compact ? "compact" : ""} ${open ? "open" : ""} ${disabled ? "disabled" : ""}`}>
+    {name && <input type="hidden" name={name} value={currentValue} />}
+    <button id={id} type="button" className="custom-select-trigger" role="combobox" aria-controls={listId} aria-expanded={open} aria-haspopup="listbox" aria-label={ariaLabel} disabled={disabled} onClick={() => setOpen((current) => !current)} onKeyDown={(event) => {
+      if (event.key === "Escape") setOpen(false);
+      if (event.key === "ArrowDown" || event.key === "ArrowUp") { event.preventDefault(); setOpen(true); }
+    }}>
+      <span>{selected?.label ?? placeholder}</span><i aria-hidden="true">⌄</i>
+    </button>
+    {open && <div id={listId} className="custom-select-menu" role="listbox">
+      {options.map((option) => <button key={option.value} type="button" role="option" aria-selected={option.value === currentValue} className={option.value === currentValue ? "selected" : ""} disabled={option.disabled} onClick={() => choose(option.value)}>{option.label}<span aria-hidden="true">{option.value === currentValue ? "✓" : ""}</span></button>)}
+    </div>}
+  </div>;
+}
+
+const environmentOptions: SelectOption[] = [
+  { value: "testing", label: "测试环境" },
+  { value: "production", label: "正式环境" },
+];
 
 const navItems: { key: NavKey; label: string; icon: string }[] = [
   { key: "overview", label: "概览", icon: "⌂" },
@@ -81,14 +137,38 @@ const pageTitles: Record<NavKey, [string, string]> = {
 };
 
 function StatusBadge({ status }: { status: string }) {
-  const tone = status === "已激活" || status === "运行中" || status === "可信" || status === "已阻断"
+  const tone = status === "已激活" || status === "运行中" || status === "可信" || status === "已阻断" || status === "在线"
     ? "success"
-    : status === "已冻结" || status === "已停用" || status === "高"
+    : status === "已冻结" || status === "已停用" || status === "已封禁" || status === "高"
       ? "danger"
-      : status === "未激活"
+      : status === "未激活" || status === "离线"
         ? "neutral"
         : "warning";
   return <span className={`badge badge-${tone}`}>{status}</span>;
+}
+
+function pendingTitle(pending: PendingConfirmation) {
+  if (pending.kind === "license") return "确认作废卡密";
+  if (pending.kind === "licenses") return "确认批量作废";
+  if (pending.kind === "project-status") return "确认停用项目";
+  if (pending.kind === "projects") return "确认批量停用项目";
+  return "确认解绑设备";
+}
+
+function pendingName(pending: PendingConfirmation) {
+  if (pending.kind === "license") return pending.row.code;
+  if (pending.kind === "licenses") return `${pending.rows.length} 张卡密`;
+  if (pending.kind === "project-status") return pending.project.name;
+  if (pending.kind === "projects") return `${pending.projects.length} 个项目`;
+  return pending.row.name;
+}
+
+function pendingDescription(pending: PendingConfirmation) {
+  if (pending.kind === "license") return "作废后该卡密及现有在线会话将立即失效。";
+  if (pending.kind === "licenses") return "作废后所选卡密及其现有会话会立即失效，此操作不可恢复。";
+  if (pending.kind === "project-status") return "停用项目会撤销该项目的全部在线会话，客户端将无法继续取得授权。";
+  if (pending.kind === "projects") return "批量停用会撤销所选项目的全部在线会话，但不会删除项目或卡密，之后仍可重新启用。";
+  return "解绑后该设备的所有在线会话会被撤销，需要重新激活才能使用。";
 }
 
 export default function Home() {
@@ -100,6 +180,8 @@ export default function Home() {
   const [modal, setModal] = useState<"project" | "batch" | null>(null);
   const [plans, setPlans] = useState<PlanRow[]>([]);
   const [plansLoading, setPlansLoading] = useState(false);
+  const [batchPlanId, setBatchPlanId] = useState("");
+  const [batchMaxDevices, setBatchMaxDevices] = useState(1);
   const [deleteTarget, setDeleteTarget] = useState<Project | null>(null);
   const [editTarget, setEditTarget] = useState<Project | null>(null);
   const [deleteConfirmation, setDeleteConfirmation] = useState("");
@@ -155,7 +237,7 @@ export default function Home() {
     }));
     const nextDevices: DeviceRow[] = body.devices.map((item: Record<string, unknown>) => ({
       id: String(item.id), name: String(item.name), owner: String(item.installation_id), project: String(item.project),
-      os: String(item.os_version || item.platform), seen: relativeTime(String(item.last_seen_at)), risk: item.risk === "trusted" ? "可信" : item.risk === "blocked" ? "已封禁" : "观察",
+      os: String(item.os_version || item.platform), seen: relativeTime(String(item.last_seen_at)), risk: item.risk === "trusted" ? "可信" : item.risk === "blocked" ? "已封禁" : "观察", online: Boolean(Number(item.online)),
     }));
     const nextEvents: SecurityRow[] = body.securityEvents.map((item: Record<string, unknown>) => ({
       id: String(item.id), level: item.level === "high" ? "高" : item.level === "medium" ? "中" : "低", title: String(item.title),
@@ -218,12 +300,12 @@ export default function Home() {
 
   async function openBatchModal() {
     if (!currentProject) return;
-    setModal("batch"); setPlansLoading(true); setPlans([]);
+    setModal("batch"); setPlansLoading(true); setPlans([]); setBatchPlanId(""); setBatchMaxDevices(1);
     try {
       const response = await fetch(`/api/admin/plans?project_id=${encodeURIComponent(currentProject.id)}`, { cache: "no-store" });
       const body = await response.json();
       if (!response.ok) throw new Error(body.message || "套餐加载失败");
-      setPlans((body.plans ?? []).map((plan: Record<string, unknown>) => ({ id: String(plan.id), name: String(plan.name), kind: String(plan.kind), status: String(plan.status), duration_days: plan.duration_days == null ? null : Number(plan.duration_days), initial_uses: plan.initial_uses == null ? null : Number(plan.initial_uses) })).filter((plan: PlanRow) => plan.status === "active"));
+      setPlans((body.plans ?? []).map((plan: Record<string, unknown>) => ({ id: String(plan.id), name: String(plan.name), kind: String(plan.kind), status: String(plan.status), duration_days: plan.duration_days == null ? null : Number(plan.duration_days), initial_uses: plan.initial_uses == null ? null : Number(plan.initial_uses), max_devices: Number(plan.max_devices ?? 1) })).filter((plan: PlanRow) => plan.status === "active"));
     } catch (error) { showToast(error instanceof Error ? error.message : "套餐加载失败"); }
     finally { setPlansLoading(false); }
   }
@@ -235,7 +317,7 @@ export default function Home() {
     const code = String(form.get("code") || "NEW-PROJECT").toUpperCase();
     setBusyLabel("正在创建项目");
     try {
-      const response = await fetch("/api/admin/projects", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name, code, environment: form.get("environment") === "正式环境" ? "production" : "testing" }) });
+      const response = await fetch("/api/admin/projects", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name, code, environment: form.get("environment") === "production" ? "production" : "testing" }) });
       const body = await response.json();
       if (!response.ok) throw new Error(body.message || "创建项目失败");
       const project: Project = { ...body.project, status: body.project.environment === "production" ? "运行中" : "测试中", environment: body.project.environment === "production" ? "production" : "testing", appId: body.app_id };
@@ -253,7 +335,7 @@ export default function Home() {
     if (!planId || !plan) { showToast("请选择有效的授权套餐"); return; }
     setBusyLabel("正在安全生成卡密");
     try {
-      const response = await fetch("/api/admin/licenses/generate", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ project_id: currentProject.id, plan_id: planId, amount, prefix: form.get("prefix") }) });
+      const response = await fetch("/api/admin/licenses/generate", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ project_id: currentProject.id, plan_id: planId, amount, prefix: form.get("prefix"), max_devices: Number(form.get("max_devices") || 1) }) });
       const body = await response.json();
       if (!response.ok) throw new Error(body.message || "生成卡密失败");
       const generated: LicenseRow[] = body.licenses.map((item: { id: string; code: string; masked: string }) => ({ id: item.id, code: item.masked || maskClientCode(item.code), project: currentProject.name, plan, device: "未绑定", expires: "激活后开始计时", status: "未激活" }));
@@ -310,6 +392,21 @@ export default function Home() {
     finally { setBusyLabel(""); }
   }
 
+  async function bulkChangeProjects(selectedProjects: Project[], action: "enable" | "disable") {
+    if (!selectedProjects.length) return;
+    const actionName = action === "enable" ? "启用" : "停用";
+    setBusyLabel(`正在批量${actionName} ${selectedProjects.length} 个项目`);
+    try {
+      const response = await fetch("/api/admin/projects/bulk", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ project_ids: selectedProjects.map((project) => project.id), action }) });
+      const body = await response.json();
+      if (!response.ok) throw new Error(body.message || `批量${actionName}失败`);
+      const ids = new Set(selectedProjects.map((project) => project.id));
+      setProjects((items) => items.map((item) => ids.has(item.id) ? { ...item, status: action === "disable" ? "已停用" : item.environment === "production" ? "运行中" : "测试中" } : item));
+      showToast(`已批量${actionName} ${selectedProjects.length} 个项目`);
+    } catch (error) { showToast(error instanceof Error ? error.message : `批量${actionName}失败`); }
+    finally { setBusyLabel(""); }
+  }
+
   function editProject(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!editTarget) return;
@@ -324,7 +421,8 @@ export default function Home() {
       const response = await fetch("/api/admin/devices/action", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ device_id: row.id, action }) });
       const body = await response.json(); if (!response.ok) throw new Error(body.message || "设备操作失败");
       if (action === "unbind") setDeviceRows((items) => items.filter((item) => item.id !== row.id));
-      else if (action === "block" || action === "unblock") setDeviceRows((items) => items.map((item) => item.id === row.id ? { ...item, risk: action === "block" ? "已封禁" : "可信" } : item));
+      else if (action === "block" || action === "unblock") setDeviceRows((items) => items.map((item) => item.id === row.id ? { ...item, risk: action === "block" ? "已封禁" : "可信", online: action === "block" ? false : item.online } : item));
+      else if (action === "logout") setDeviceRows((items) => items.map((item) => item.id === row.id ? { ...item, online: false } : item));
       showToast(action === "unbind" ? "设备已解绑" : action === "logout" ? "设备已强制下线" : action === "block" ? "设备已封禁" : "设备已解除封禁");
     } catch (error) { showToast(error instanceof Error ? error.message : "设备操作失败"); }
     finally { setBusyLabel(""); }
@@ -355,6 +453,7 @@ export default function Home() {
     setPendingConfirmation(null);
     if (pending.kind === "license") void changeLicense(pending.row, pending.action);
     else if (pending.kind === "licenses") void bulkChangeLicenses(pending.rows, pending.action);
+    else if (pending.kind === "projects") void bulkChangeProjects(pending.projects, pending.action);
     else if (pending.kind === "project-status") void updateProject(pending.project, { status: pending.nextStatus });
     else void changeDevice(pending.row, pending.action);
   }
@@ -423,9 +522,7 @@ export default function Home() {
           <div className="project-switch">
             <span className="project-dot" style={{ background: currentProject.color }} />
             <label htmlFor="project-select">当前项目</label>
-            <select id="project-select" value={projectId} onChange={(event) => { setProjectId(event.target.value); setQuery(""); void refreshDashboard(activeNav); }}>
-              {projects.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}
-            </select>
+            <CustomSelect id="project-select" compact value={projectId} ariaLabel="切换当前项目" options={projects.map((project) => ({ value: project.id, label: project.name }))} onChange={(value) => { setProjectId(value); setQuery(""); void refreshDashboard(activeNav); }} />
           </div>
           <div className="top-actions">
             <div className="global-search"><span>⌕</span><input ref={searchRef} aria-label="搜索卡密" placeholder="搜索卡密..." value={query} onChange={(event) => { const value = event.target.value; if (value && activeNav !== "licenses") { setActiveNav("licenses"); void refreshDashboard("licenses"); } setQuery(value); }} /><kbd>⌘ K</kbd></div>
@@ -447,7 +544,7 @@ export default function Home() {
 
           {contentLoading ? <section className="panel content-loading" aria-live="polite"><span className="auth-spinner"/><strong>{contentLoading}</strong><small>正在从服务器接口读取最新数据…</small></section> : <>
             {activeNav === "overview" && <Overview onNavigate={switchNav} metrics={metrics} rows={filteredLicenses} />}
-            {activeNav === "projects" && <ProjectsView projects={projects} onCreate={() => setModal("project")} onSelect={(id) => { setProjectId(id); setActiveNav("overview"); void refreshDashboard("overview"); }} onEdit={setEditTarget} onToggle={(project) => project.status === "已停用" ? void updateProject(project, { status: "active" }) : setPendingConfirmation({ kind: "project-status", project, nextStatus: "disabled" })} onDelete={(project) => { setDeleteTarget(project); setDeleteConfirmation(""); }} />}
+            {activeNav === "projects" && <ProjectsView projects={projects} onCreate={() => setModal("project")} onSelect={(id) => { setProjectId(id); setActiveNav("overview"); void refreshDashboard("overview"); }} onEdit={setEditTarget} onToggle={(project) => project.status === "已停用" ? void updateProject(project, { status: "active" }) : setPendingConfirmation({ kind: "project-status", project, nextStatus: "disabled" })} onBulkAction={(selectedProjects, action) => action === "disable" ? setPendingConfirmation({ kind: "projects", projects: selectedProjects, action }) : void bulkChangeProjects(selectedProjects, action)} onDelete={(project) => { setDeleteTarget(project); setDeleteConfirmation(""); }} />}
             {activeNav === "licenses" && <LicensesView rows={filteredLicenses} filter={licenseFilter} setFilter={setLicenseFilter} onGenerate={() => void openBatchModal()} onBulkAction={(rows, action) => action === "revoke" ? setPendingConfirmation({ kind: "licenses", rows, action }) : void bulkChangeLicenses(rows, action)} onAction={(row, action) => action === "revoke" ? setPendingConfirmation({ kind: "license", row, action }) : void changeLicense(row, action)} />}
             {activeNav === "devices" && <DevicesView projectId={currentProject.id} rows={currentDevices} onAdjust={() => switchNav("settings")} onAction={(row, action) => action === "unbind" ? setPendingConfirmation({ kind: "device", row, action }) : void changeDevice(row, action)} />}
             {activeNav === "openapi" && <OpenApiView project={currentProject} onCopy={(message) => showToast(message)}/>}
@@ -463,14 +560,15 @@ export default function Home() {
           {modal === "project" ? <form onSubmit={createProject}>
             <label>项目名称<input name="name" required placeholder="例如：桌面数据助手" autoFocus /></label>
             <label>项目编码<input name="code" required placeholder="DESKTOP-APP" pattern="[A-Za-z0-9-]+" /></label>
-            <label>初始环境<select name="environment"><option>测试环境</option><option>正式环境</option></select></label>
+            <label>初始环境<CustomSelect name="environment" defaultValue="testing" options={environmentOptions} /></label>
             <p className="form-hint">创建后将自动生成公开 Project ID，项目数据与其他项目完全隔离。</p>
             <div className="modal-actions"><button type="button" className="button secondary" onClick={() => setModal(null)}>取消</button><button className="button primary">创建项目</button></div>
           </form> : <form onSubmit={generateBatch}>
             <label>所属项目<input value={currentProject.name} readOnly /></label>
-            <label>授权套餐<select name="plan_id" required disabled={plansLoading || !plans.length}><option value="">{plansLoading ? "正在加载套餐…" : plans.length ? "请选择套餐" : "当前项目暂无可用套餐"}</option>{plans.map((plan) => <option key={plan.id} value={plan.id}>{plan.name}</option>)}</select></label>
-            <div className="form-grid"><label>生成数量<input name="amount" type="number" defaultValue="100" min="1" max="10000" /></label><label>卡密前缀<input name="prefix" defaultValue={currentProject.code.slice(0, 4)} /></label></div>
-            <p className="form-hint">完整卡密只在生成后下载一次，后台仅保存不可逆摘要和脱敏值。</p>
+            <label>卡类型<CustomSelect name="plan_id" value={batchPlanId} disabled={plansLoading || !plans.length} placeholder={plansLoading ? "正在加载卡类型…" : plans.length ? "请选择天卡、月卡或年卡" : "当前项目暂无可用卡类型"} options={plans.map((plan) => ({ value: plan.id, label: plan.name }))} onChange={(value) => { setBatchPlanId(value); setBatchMaxDevices(plans.find((plan) => plan.id === value)?.max_devices ?? 1); }} /></label>
+            <div className="form-grid"><label>生成数量<input name="amount" type="number" defaultValue="100" min="1" max="1000" /></label><label>每张卡设备上限<input name="max_devices" type="number" value={batchMaxDevices} min="1" max="20" onChange={(event) => setBatchMaxDevices(Math.max(1, Math.min(20, Number(event.target.value) || 1)))} /></label></div>
+            <label>卡密前缀（选填）<input name="prefix" maxLength={8} placeholder="留空后自动随机生成" autoComplete="off" /></label>
+            <p className="form-hint">前缀留空时由服务端随机生成。完整卡密只在生成后下载一次，后台仅保存不可逆摘要和脱敏值。</p>
             <div className="modal-actions"><button type="button" className="button secondary" onClick={() => setModal(null)}>取消</button><button className="button primary" disabled={plansLoading || !plans.length}>安全生成</button></div>
           </form>}
         </div>
@@ -478,7 +576,7 @@ export default function Home() {
       {editTarget && <div className="modal-layer" role="presentation" onMouseDown={(event) => event.currentTarget === event.target && setEditTarget(null)}>
         <div className="modal-card" role="dialog" aria-modal="true" aria-labelledby="edit-project-title">
           <div className="modal-head"><div><span className="eyebrow">PROJECT SETTINGS</span><h2 id="edit-project-title">编辑项目</h2></div><button onClick={() => setEditTarget(null)} aria-label="关闭">×</button></div>
-          <form onSubmit={editProject}><label>项目名称<input name="name" defaultValue={editTarget.name} required autoFocus /></label><label>项目编码<input value={editTarget.code} readOnly /></label><label>运行环境<select name="environment" defaultValue={editTarget.environment}><option value="testing">测试环境</option><option value="production">正式环境</option></select></label><p className="form-hint">项目编码和 Project ID 创建后不可修改，避免已经接入的客户端失效。</p><div className="modal-actions"><button type="button" className="button secondary" onClick={() => setEditTarget(null)}>取消</button><button className="button primary">保存修改</button></div></form>
+          <form onSubmit={editProject}><label>项目名称<input name="name" defaultValue={editTarget.name} required autoFocus /></label><label>项目编码<input value={editTarget.code} readOnly /></label><label>运行环境<CustomSelect name="environment" defaultValue={editTarget.environment} options={environmentOptions} /></label><p className="form-hint">项目编码和 Project ID 创建后不可修改，避免已经接入的客户端失效。</p><div className="modal-actions"><button type="button" className="button secondary" onClick={() => setEditTarget(null)}>取消</button><button className="button primary">保存修改</button></div></form>
         </div>
       </div>}
       {deleteTarget && <div className="modal-layer" role="presentation" onMouseDown={(event) => event.currentTarget === event.target && setDeleteTarget(null)}>
@@ -490,8 +588,8 @@ export default function Home() {
       </div>}
       {pendingConfirmation && <div className="modal-layer" role="presentation" onMouseDown={(event) => event.currentTarget === event.target && setPendingConfirmation(null)}>
         <div className="modal-card confirm-modal" role="dialog" aria-modal="true" aria-labelledby="confirm-action-title">
-          <div className="modal-head"><div><span className="eyebrow">二次确认</span><h2 id="confirm-action-title">{pendingConfirmation.kind === "license" ? "确认作废卡密" : pendingConfirmation.kind === "licenses" ? "确认批量作废" : pendingConfirmation.kind === "project-status" ? "确认停用项目" : "确认解绑设备"}</h2></div><button onClick={() => setPendingConfirmation(null)} aria-label="关闭">×</button></div>
-          <div className="delete-warning"><span>!</span><div><strong>{pendingConfirmation.kind === "license" ? pendingConfirmation.row.code : pendingConfirmation.kind === "licenses" ? `${pendingConfirmation.rows.length} 张卡密` : pendingConfirmation.kind === "project-status" ? pendingConfirmation.project.name : pendingConfirmation.row.name}</strong><p>{pendingConfirmation.kind === "license" ? "作废后该卡密及现有在线会话将立即失效。" : pendingConfirmation.kind === "licenses" ? "作废后所选卡密及其现有会话会立即失效，此操作不可恢复。" : pendingConfirmation.kind === "project-status" ? "停用项目会撤销该项目的全部在线会话，客户端将无法继续取得授权。" : "解绑后该设备的所有在线会话会被撤销，需要重新激活才能使用。"}</p></div></div>
+          <div className="modal-head"><div><span className="eyebrow">二次确认</span><h2 id="confirm-action-title">{pendingTitle(pendingConfirmation)}</h2></div><button onClick={() => setPendingConfirmation(null)} aria-label="关闭">×</button></div>
+          <div className="delete-warning"><span>!</span><div><strong>{pendingName(pendingConfirmation)}</strong><p>{pendingDescription(pendingConfirmation)}</p></div></div>
           <div className="modal-actions"><button className="button secondary" onClick={() => setPendingConfirmation(null)}>取消</button><button className="button danger" onClick={confirmPendingAction}>确认执行</button></div>
         </div>
       </div>}
@@ -505,7 +603,7 @@ function Overview({ onNavigate, metrics, rows }: { onNavigate: (key: NavKey) => 
   const metricCards = [
     { label: "有效授权", value: metrics.activeLicenses.toLocaleString(), delta: "实时", note: "数据库统计", icon: "⌁", tone: "blue" },
     { label: "今日激活", value: metrics.todayActivations.toLocaleString(), delta: "今日", note: "成功激活", icon: "↗", tone: "purple" },
-    { label: "在线设备", value: metrics.onlineDevices.toLocaleString(), delta: "实时", note: "会话有效", icon: "▣", tone: "green" },
+    { label: "在线设备", value: metrics.onlineDevices.toLocaleString(), delta: "实时", note: "心跳活跃", icon: "▣", tone: "green" },
     { label: "风险阻断", value: metrics.riskBlocks.toLocaleString(), delta: "近24h", note: "自动处置", icon: "◇", tone: "orange" },
   ];
   const chart = [32, 47, 39, 58, 52, 66, 61, 74, 69, 84, 77, 92, 86, 94];
@@ -536,12 +634,35 @@ function Overview({ onNavigate, metrics, rows }: { onNavigate: (key: NavKey) => 
   </>;
 }
 
-function ProjectsView({ projects, onCreate, onSelect, onEdit, onToggle, onDelete }: { projects: Project[]; onCreate: () => void; onSelect: (id: string) => void; onEdit: (project: Project) => void; onToggle: (project: Project) => void; onDelete: (project: Project) => void }) {
+function ProjectsView({ projects, onCreate, onSelect, onEdit, onToggle, onBulkAction, onDelete }: { projects: Project[]; onCreate: () => void; onSelect: (id: string) => void; onEdit: (project: Project) => void; onToggle: (project: Project) => void; onBulkAction: (projects: Project[], action: "enable" | "disable") => void; onDelete: (project: Project) => void }) {
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const selectAllRef = useRef<HTMLInputElement>(null);
+  const selectedProjects = projects.filter((project) => selected.has(project.id));
+  const allSelected = projects.length > 0 && selectedProjects.length === projects.length;
+
+  useEffect(() => { setSelected(new Set()); }, [projects]);
+  useEffect(() => { if (selectAllRef.current) selectAllRef.current.indeterminate = selectedProjects.length > 0 && !allSelected; }, [selectedProjects.length, allSelected]);
+
+  function toggleProject(projectId: string) {
+    setSelected((current) => {
+      const next = new Set(current);
+      if (next.has(projectId)) next.delete(projectId); else next.add(projectId);
+      return next;
+    });
+  }
+
+  function runBulk(action: "enable" | "disable") {
+    onBulkAction(selectedProjects, action);
+    setSelected(new Set());
+  }
+
   return <section className="panel project-list-panel">
+    <div className="project-bulk-toolbar"><span>已选择 {selectedProjects.length} 个项目</span><button disabled={!selectedProjects.length} onClick={() => runBulk("enable")}>批量启用</button><button disabled={!selectedProjects.length} onClick={() => runBulk("disable")}>批量停用</button><button disabled={!selectedProjects.length} onClick={() => setSelected(new Set())}>取消选择</button><small>删除项目仍需逐个输入项目编码确认</small></div>
     <div className="table-scroll">
       <table className="project-table">
-        <thead><tr><th>项目名称</th><th>项目编码</th><th>Project ID</th><th>客户端</th><th>授权数</th><th>状态</th><th>操作</th></tr></thead>
-        <tbody>{projects.map((project) => <tr key={project.id}>
+        <thead><tr><th><input ref={selectAllRef} type="checkbox" aria-label={allSelected ? "取消全选项目" : "全选项目"} checked={allSelected} onChange={() => setSelected(allSelected ? new Set() : new Set(projects.map((project) => project.id)))} /></th><th>项目名称</th><th>项目编码</th><th>Project ID</th><th>客户端</th><th>授权数</th><th>状态</th><th>操作</th></tr></thead>
+        <tbody>{projects.map((project) => <tr key={project.id} className={selected.has(project.id) ? "selected-row" : ""}>
+          <td><input type="checkbox" aria-label={`选择项目 ${project.name}`} checked={selected.has(project.id)} onChange={() => toggleProject(project.id)} /></td>
           <td><div className="project-name-cell"><span style={{ background: project.color }} /><strong>{project.name}</strong></div></td>
           <td><code>{project.code}</code></td>
           <td><code>{project.id}</code></td>
@@ -606,7 +727,7 @@ function DevicesView({ projectId, rows, onAdjust, onAction }: { projectId: strin
     return () => { alive = false; };
   }, [projectId]);
 
-  return <div className="split-layout"><section className="panel device-panel"><div className="panel-head"><div><h2>授权设备</h2><p>当前项目共有 {rows.length} 台已绑定设备</p></div><span className="live-indicator"><i />接口数据</span></div><div className="device-list">{rows.map((device) => <article key={device.id ?? device.name}><div className="device-icon">▣</div><div className="device-main"><strong>{device.name}</strong><span>{device.owner} · {device.project}</span></div><div className="device-os"><strong>{device.os}</strong><span>{device.seen}</span></div><StatusBadge status={device.risk} /><div className="row-actions"><button onClick={() => onAction(device, device.risk === "已封禁" ? "unblock" : "block")}>{device.risk === "已封禁" ? "解封" : "封禁"}</button><button onClick={() => onAction(device, "logout")}>下线</button><button className="danger-link" onClick={() => onAction(device, "unbind")}>解绑</button></div></article>)}</div>{!rows.length && <div className="empty-state"><span>▣</span><strong>暂无绑定设备</strong><small>客户端首次激活后会出现在这里</small></div>}</section><aside className="panel lease-card"><span className="eyebrow">LEASE POLICY</span><h2>授权租约策略</h2><p>{policyLoading ? "正在读取项目策略…" : policy ? "当前策略来自服务器配置。" : "策略读取失败，请稍后重试。"}</p><div className="lease-value"><strong>{policy?.lease_hours ?? "—"}</strong><span>小时<br/>授权租约</span></div><dl><div><dt>心跳间隔</dt><dd>{policy ? `${Math.round(policy.heartbeat_seconds / 60)} 分钟` : "—"}</dd></div><div><dt>最大离线</dt><dd>{policy ? `${policy.offline_grace_hours} 小时` : "—"}</dd></div><div><dt>单卡设备</dt><dd>{policy ? `${policy.max_devices} 台` : "—"}</dd></div></dl><button className="button secondary full" onClick={onAdjust}>调整项目策略</button></aside></div>;
+  return <div className="split-layout"><section className="panel device-panel"><div className="panel-head"><div><h2>授权设备</h2><p>当前项目共有 {rows.length} 台已绑定设备；在线需在两次心跳周期内上报</p></div><span className="live-indicator"><i />实时状态</span></div><div className="device-list">{rows.map((device) => <article key={device.id ?? device.name}><div className="device-icon">▣</div><div className="device-main"><strong>{device.name}</strong><span>{device.owner} · {device.project}</span></div><div className="device-os"><strong>{device.os}</strong><span>{device.seen}</span></div><div className="device-statuses"><StatusBadge status={device.online ? "在线" : "离线"} /><StatusBadge status={device.risk} /></div><div className="row-actions"><button onClick={() => onAction(device, device.risk === "已封禁" ? "unblock" : "block")}>{device.risk === "已封禁" ? "解封" : "封禁"}</button><button onClick={() => onAction(device, "logout")}>下线</button><button className="danger-link" onClick={() => onAction(device, "unbind")}>解绑</button></div></article>)}</div>{!rows.length && <div className="empty-state"><span>▣</span><strong>暂无绑定设备</strong><small>客户端首次激活后会出现在这里</small></div>}</section><aside className="panel lease-card"><span className="eyebrow">LEASE POLICY</span><h2>授权租约策略</h2><p>{policyLoading ? "正在读取项目策略…" : policy ? "当前策略来自服务器配置。" : "策略读取失败，请稍后重试。"}</p><div className="lease-value"><strong>{policy?.lease_hours ?? "—"}</strong><span>小时<br/>授权租约</span></div><dl><div><dt>心跳间隔</dt><dd>{policy ? `${Math.round(policy.heartbeat_seconds / 60)} 分钟` : "—"}</dd></div><div><dt>最大离线</dt><dd>{policy ? `${policy.offline_grace_hours} 小时` : "—"}</dd></div><div><dt>设备上限</dt><dd>按卡密设置</dd></div></dl><button className="button secondary full" onClick={onAdjust}>调整项目策略</button></aside></div>;
 }
 
 function OpenApiView({ project, onCopy }: { project: Project; onCopy: (message: string) => void }) {
@@ -631,7 +752,7 @@ function OpenApiView({ project, onCopy }: { project: Project; onCopy: (message: 
   return <div className="api-layout">
     <section className="panel api-intro"><div className="api-tag">API v1 · 稳定</div><h2>用同一种协议，接入任何语言</h2><p>客户端只需请求 HTTPS + JSON 接口。Project ID 隔离业务，App ID 区分 Windows、Lua 等客户端。</p><div className="api-base"><span>生产 Base URL</span><code>{baseUrl}</code><button onClick={() => copy(baseUrl)}>复制地址</button></div><div className="api-project"><span>当前 Project ID</span><code>{project.id}</code><button onClick={() => copy(project.id)}>复制</button><span>默认 App ID</span><code>{project.appId || "创建客户端后生成"}</code><button onClick={() => copy(project.appId || "")} disabled={!project.appId}>复制</button></div><div className="language-list"><span>C# / WPF</span><span>Lua</span><span>C++</span><span>Go</span><span>Java</span><span>Rust</span></div></section>
     <section className="panel endpoint-panel"><div className="panel-head"><div><h2>客户端授权接口</h2><p>{endpoints.length} 个稳定端点 · 点击查看请求与返回</p></div><button className="button secondary compact" onClick={() => setGuideOpen(true)}>查看接入文档</button></div><div className="endpoint-list">{endpoints.map((endpoint) => <button className={`endpoint ${selected.path === endpoint.path ? "active" : ""}`} key={endpoint.path} onClick={() => { setSelectedPath(endpoint.path); setSampleTab("request"); }}><b className={endpoint.method === "GET" ? "get" : "post"}>{endpoint.method}</b><code>{endpoint.path}</code><span><strong>{endpoint.title}</strong><small>{endpoint.desc}</small></span><i>›</i></button>)}</div></section>
-    <section className="panel api-example-panel"><div className="api-detail-head"><div><span className="eyebrow">{selected.method} · API REFERENCE</span><h2>{selected.title}</h2><p>{selected.desc}</p></div>{sampleTab === "request" && <select aria-label="示例语言" value={language} onChange={(event) => setLanguage(event.target.value as typeof language)}><option>C#</option><option>cURL</option><option>JavaScript</option><option>Lua</option></select>}</div><div className="api-meta"><span><b>身份校验</b>{selected.auth}</span><span><b>签名原文</b><code>{selected.signature}</code></span></div><div className="code-tabs" role="tablist" aria-label="接口示例"><button className={sampleTab === "request" ? "active" : ""} onClick={() => setSampleTab("request")}>请求示例</button><button className={sampleTab === "success" ? "active" : ""} onClick={() => setSampleTab("success")}>成功返回</button><button className={sampleTab === "error" ? "active" : ""} onClick={() => setSampleTab("error")}>失败返回</button><button className="copy-code" onClick={() => copy(sample)}>复制代码</button></div><pre><code>{sample}</code></pre><div className="api-error-codes"><strong>可能错误码</strong>{selected.errors.map((code) => <code key={code}>{code}</code>)}</div></section>
+    <section className="panel api-example-panel"><div className="api-detail-head"><div><span className="eyebrow">{selected.method} · API REFERENCE</span><h2>{selected.title}</h2><p>{selected.desc}</p></div>{sampleTab === "request" && <CustomSelect compact ariaLabel="示例语言" value={language} options={["C#", "cURL", "JavaScript", "Lua"].map((item) => ({ value: item, label: item }))} onChange={(value) => setLanguage(value as typeof language)} />}</div><div className="api-meta"><span><b>身份校验</b>{selected.auth}</span><span><b>签名原文</b><code>{selected.signature}</code></span></div><div className="code-tabs" role="tablist" aria-label="接口示例"><button className={sampleTab === "request" ? "active" : ""} onClick={() => setSampleTab("request")}>请求示例</button><button className={sampleTab === "success" ? "active" : ""} onClick={() => setSampleTab("success")}>成功返回</button><button className={sampleTab === "error" ? "active" : ""} onClick={() => setSampleTab("error")}>失败返回</button><button className="copy-code" onClick={() => copy(sample)}>复制代码</button></div><pre><code>{sample}</code></pre><div className="api-error-codes"><strong>可能错误码</strong>{selected.errors.map((code) => <code key={code}>{code}</code>)}</div></section>
     {guideOpen && <div className="modal-layer api-guide-layer" role="presentation" onMouseDown={(event) => event.currentTarget === event.target && setGuideOpen(false)}><article className="modal-card api-guide" role="dialog" aria-modal="true" aria-labelledby="api-guide-title"><div className="modal-head"><div><span className="eyebrow">KEYPILOT API V1</span><h2 id="api-guide-title">客户端接入文档</h2></div><button onClick={() => setGuideOpen(false)} aria-label="关闭文档">×</button></div><p className="guide-lead">任何语言只要能发送 HTTPS、处理 JSON 并使用 P-256 ECDSA 签名，就能接入 KeyPilot。</p><div className="guide-steps"><article><b>01</b><div><strong>准备项目上下文</strong><p>从后台取得 Project ID 和 App ID，两个 ID 必须成对使用。</p></div></article><article><b>02</b><div><strong>生成设备密钥</strong><p>首次启动生成 P-256 密钥对，私钥留在 Windows DPAPI/TPM 或移动端 KeyStore。</p></div></article><article><b>03</b><div><strong>挑战、签名与激活</strong><p>获取一次性 nonce，按文档顺序拼接原文，签名后调用激活或打开会话。</p></div></article><article><b>04</b><div><strong>校验租约并保持心跳</strong><p>用 /keys/current 公钥验证 ES256 租约，按 heartbeat_seconds 续签并实时接收冻结状态。</p></div></article></div><section className="canonical-guide"><h3>签名必读</h3><ul><li>timestamp 使用 Unix 秒，客户端时钟与服务器偏差不得超过 5 分钟。</li><li>request_nonce 每次请求重新随机生成，禁止重复使用。</li><li>签名使用 ECDSA P-256 + SHA-256，结果使用 Base64URL 编码。</li><li>不要在客户端写入管理员密码、服务端私钥或数据库密钥。</li></ul></section><div className="guide-actions"><button className="button secondary" onClick={() => copy(baseUrl)}>复制 Base URL</button><button className="button primary" onClick={() => { setGuideOpen(false); setSelectedPath("/session/challenge"); setSampleTab("request"); }}>从获取挑战开始</button></div></article></div>}
   </div>;
 }
@@ -706,7 +827,7 @@ function SettingsView({ projectId, onSaved }: { projectId: string; onSaved: (mes
     event.preventDefault();
     const form = new FormData(event.currentTarget);
     const nextSettings: ProjectSettings = {
-      heartbeat_seconds: Number(form.get("heartbeat")), lease_hours: Number(form.get("lease")), offline_grace_hours: Number(form.get("offline")), max_devices: Number(form.get("devices")), replay_protection: form.get("replay") === "on" ? 1 : 0, auto_freeze_risk: form.get("freeze") === "on" ? 1 : 0,
+      heartbeat_seconds: Number(form.get("heartbeat")), lease_hours: Number(form.get("lease")), offline_grace_hours: Number(form.get("offline")), max_devices: settings.max_devices, replay_protection: form.get("replay") === "on" ? 1 : 0, auto_freeze_risk: form.get("freeze") === "on" ? 1 : 0,
     };
     setSaving(true);
     try {
@@ -722,5 +843,5 @@ function SettingsView({ projectId, onSaved }: { projectId: string; onSaved: (mes
   }
   if (loadingSettings) return <section className="panel content-loading"><span className="auth-spinner"/><strong>正在读取项目设置</strong><small>请稍候…</small></section>;
   if (settingsError || !settings) return <section className="panel content-loading"><strong>设置加载失败</strong><small>{settingsError || "服务器没有返回设置"}</small><button className="button primary compact" onClick={() => setReloadKey((value) => value + 1)}>重新加载</button></section>;
-  return <div className="settings-layout single"><form className="panel settings-form" key={`${projectId}-${reloadKey}`} onSubmit={save}><h2>项目授权策略</h2><p>以下内容来自服务器，保存后会在下一次激活或心跳续签时生效。</p><div className="form-grid"><label>心跳间隔<select name="heartbeat" defaultValue={String(settings.heartbeat_seconds)}><option value="60">1 分钟</option><option value="180">3 分钟</option><option value="300">5 分钟</option></select></label><label>授权租约<select name="lease" defaultValue={String(settings.lease_hours)}><option value="6">6 小时</option><option value="12">12 小时</option><option value="24">24 小时</option></select></label></div><div className="form-grid"><label>最大离线时间<select name="offline" defaultValue={String(settings.offline_grace_hours)}><option value="0">必须在线</option><option value="12">12 小时</option><option value="24">24 小时</option><option value="72">72 小时</option></select></label><label>默认设备上限<input name="devices" type="number" min="1" max="20" defaultValue={settings.max_devices} /></label></div><label className="toggle-row"><span><strong>启用防重放</strong><small>校验时间戳、随机数与一次性挑战</small></span><input name="replay" type="checkbox" defaultChecked={Boolean(settings.replay_protection)} /></label><label className="toggle-row"><span><strong>高风险行为自动冻结</strong><small>达到风险阈值后停止签发新租约</small></span><input name="freeze" type="checkbox" defaultChecked={Boolean(settings.auto_freeze_risk)} /></label><div className="settings-actions"><button type="button" className="button secondary" onClick={() => setReloadKey((value) => value + 1)} disabled={saving}>放弃修改</button><button className="button primary" disabled={saving}>{saving ? "正在保存…" : "保存设置"}</button></div></form></div>;
+  return <div className="settings-layout single"><form className="panel settings-form" key={`${projectId}-${reloadKey}`} onSubmit={save}><h2>项目授权策略</h2><p>客户端按服务端返回的间隔发送心跳；设备连续两个心跳周期未上报时，后台显示离线。</p><div className="form-grid"><label>心跳间隔<CustomSelect name="heartbeat" defaultValue={String(settings.heartbeat_seconds)} options={[{ value: "60", label: "1 分钟" }, { value: "180", label: "3 分钟" }, { value: "300", label: "5 分钟" }]} /></label><label>授权租约<CustomSelect name="lease" defaultValue={String(settings.lease_hours)} options={[{ value: "6", label: "6 小时" }, { value: "12", label: "12 小时" }, { value: "24", label: "24 小时" }]} /></label></div><div className="form-grid"><label>最大离线时间<CustomSelect name="offline" defaultValue={String(settings.offline_grace_hours)} options={[{ value: "0", label: "必须在线" }, { value: "12", label: "12 小时" }, { value: "24", label: "24 小时" }, { value: "72", label: "72 小时" }]} /></label></div><p className="form-hint">设备上限已移到“生成卡密”，可为每批卡密分别设置，已有卡密不会被这里的策略覆盖。</p><label className="toggle-row"><span><strong>启用防重放</strong><small>校验时间戳、随机数与一次性挑战</small></span><input name="replay" type="checkbox" defaultChecked={Boolean(settings.replay_protection)} /></label><label className="toggle-row"><span><strong>高风险行为自动冻结</strong><small>达到风险阈值后停止签发新租约</small></span><input name="freeze" type="checkbox" defaultChecked={Boolean(settings.auto_freeze_risk)} /></label><div className="settings-actions"><button type="button" className="button secondary" onClick={() => setReloadKey((value) => value + 1)} disabled={saving}>放弃修改</button><button className="button primary" disabled={saving}>{saving ? "正在保存…" : "保存设置"}</button></div></form></div>;
 }

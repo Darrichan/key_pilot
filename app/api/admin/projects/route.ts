@@ -1,5 +1,6 @@
 import { ApiError, jsonError, requireAdmin, requireProjectRole } from "@/lib/auth";
 import { audit, database, first, id, now } from "@/lib/database";
+import { DEFAULT_DURATION_PLANS } from "@/lib/plans";
 
 export const dynamic = "force-dynamic";
 
@@ -13,15 +14,16 @@ export async function POST(request: Request) {
     const timestamp = now();
     const projectId = id("prj");
     const appId = id("app");
-    const planId = id("plan");
+    const plans = DEFAULT_DURATION_PLANS.map((plan) => ({ ...plan, id: id("plan") }));
+    const annualPlan = plans.find((plan) => plan.durationDays === 365)!;
     await database().batch([
       database().prepare("INSERT INTO projects(id, owner_user_id, name, code, environment, status, color, created_at, updated_at) VALUES(?, ?, ?, ?, ?, 'active', '#ef7b45', ?, ?)").bind(projectId, user.userId, name, code, payload.environment === "production" ? "production" : "testing", timestamp, timestamp),
       database().prepare("INSERT INTO apps(id, project_id, name, platform, status, min_version, latest_version, created_at, updated_at) VALUES(?, ?, ?, 'generic', 'active', '1.0.0', '1.0.0', ?, ?)").bind(appId, projectId, `${name}客户端`, timestamp, timestamp),
-      database().prepare("INSERT INTO plans(id, project_id, name, kind, duration_days, max_devices, entitlements, status, created_at, updated_at) VALUES(?, ?, '专业版 · 年卡', 'duration', 365, 1, '[\"CORE\"]', 'active', ?, ?)").bind(planId, projectId, timestamp, timestamp),
+      ...plans.map((plan) => database().prepare("INSERT INTO plans(id, project_id, name, kind, duration_days, max_devices, entitlements, status, created_at, updated_at) VALUES(?, ?, ?, 'duration', ?, 1, '[\"CORE\"]', 'active', ?, ?)").bind(plan.id, projectId, plan.name, plan.durationDays, timestamp, timestamp)),
       database().prepare("INSERT INTO project_settings(project_id, heartbeat_seconds, lease_hours, offline_grace_hours, max_devices, replay_protection, auto_freeze_risk, updated_at) VALUES(?, 180, 12, 24, 1, 1, 1, ?)").bind(projectId, timestamp),
     ]);
     await audit(user.userId, projectId, "project.create", "project", projectId, { name, code });
-    return Response.json({ project: { id: projectId, name, code, environment: payload.environment ?? "testing", status: "active", color: "#ef7b45", apps: 1, licenses: 0 }, app_id: appId, plan_id: planId }, { status: 201 });
+    return Response.json({ project: { id: projectId, name, code, environment: payload.environment ?? "testing", status: "active", color: "#ef7b45", apps: 1, licenses: 0 }, app_id: appId, plan_id: annualPlan.id, plan_ids: plans.map((plan) => plan.id) }, { status: 201 });
   } catch (error) { return jsonError(error); }
 }
 

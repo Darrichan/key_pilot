@@ -1,11 +1,13 @@
 import { ApiError, jsonError, requireAdmin, requireProjectRole } from "@/lib/auth";
 import { all, audit, id, now, run } from "@/lib/database";
+import { ensureDefaultDurationPlans } from "@/lib/plans";
 
 export async function GET(request: Request) {
   try {
     const user = await requireAdmin(request); const projectId = new URL(request.url).searchParams.get("project_id");
     if (!projectId) throw new ApiError(400, "PROJECT_REQUIRED", "缺少项目ID");
     await requireProjectRole(user.userId, projectId);
+    await ensureDefaultDurationPlans(projectId);
     return Response.json({ plans: await all("SELECT id, name, kind, duration_days, initial_uses, max_devices, entitlements, status FROM plans WHERE project_id = ? ORDER BY created_at", projectId) });
   } catch (error) { return jsonError(error); }
 }

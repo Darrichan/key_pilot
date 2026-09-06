@@ -37,10 +37,13 @@ test("server-renders the responsive administrator login page", async () => {
 });
 
 test("ships product metadata and removes temporary preview assets", async () => {
-  const [page, layout, packageJson] = await Promise.all([
+  const [page, layout, packageJson, projectRoute, generatorRoute, bootstrapRoute] = await Promise.all([
     readFile(new URL("../app/page.tsx", import.meta.url), "utf8"),
     readFile(new URL("../app/layout.tsx", import.meta.url), "utf8"),
     readFile(new URL("../package.json", import.meta.url), "utf8"),
+    readFile(new URL("../app/api/admin/projects/route.ts", import.meta.url), "utf8"),
+    readFile(new URL("../app/api/admin/licenses/generate/route.ts", import.meta.url), "utf8"),
+    readFile(new URL("../app/api/admin/bootstrap/route.ts", import.meta.url), "utf8"),
   ]);
   assert.match(page, /api\/admin\/bootstrap/);
   assert.match(page, /project-table/);
@@ -67,6 +70,18 @@ test("ships product metadata and removes temporary preview assets", async () => 
   assert.match(page, /mobile-drawer/);
   assert.match(page, /永久删除项目/);
   assert.match(page, /confirmation_code/);
+  assert.match(page, /function CustomSelect/);
+  assert.doesNotMatch(page, /<select\b/i);
+  assert.match(page, /批量启用/);
+  assert.match(page, /批量停用/);
+  assert.match(page, /每张卡设备上限/);
+  assert.match(page, /留空后自动随机生成/);
+  assert.match(page, /device\.online \? "在线" : "离线"/);
+  assert.match(projectRoute, /DEFAULT_DURATION_PLANS/);
+  assert.match(generatorRoute, /requestedPrefix \|\| randomPrefix/);
+  assert.match(generatorRoute, /max_devices: maxDevices/);
+  assert.match(bootstrapRoute, /heartbeat_seconds[\s\S]*AS online/);
+  assert.match(projectRoute, /DELETE FROM licenses WHERE project_id/);
   assert.match(page, /查看接入文档/);
   assert.match(page, /请求示例/);
   assert.match(page, /成功返回/);

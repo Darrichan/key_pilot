@@ -7,6 +7,12 @@ export function randomCode(prefix: string) {
   return `${prefix.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 8)}-${blocks.join("-")}`;
 }
 
+export function randomPrefix(length = 4) {
+  const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  const bytes = crypto.getRandomValues(new Uint8Array(length));
+  return Array.from(bytes, (byte) => alphabet[byte % alphabet.length]).join("");
+}
+
 export function maskCode(code: string) {
   const parts = code.split("-");
   return parts.length > 2 ? `${parts[0]}-${parts[1]}-••••-${parts.at(-1)}` : `${code.slice(0, 5)}••••${code.slice(-4)}`;
