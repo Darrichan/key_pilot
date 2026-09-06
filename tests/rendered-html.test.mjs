@@ -48,6 +48,13 @@ test("ships product metadata and removes temporary preview assets", async () => 
   assert.match(page, /activatedAt.*relativeTime/s);
   assert.match(page, /checked=\{allSelected\} onChange=\{toggleAll\}/);
   assert.match(page, /已选择 \{selectedCount\} 条/);
+  assert.match(page, /批量冻结/);
+  assert.match(page, /plan_id: planId/);
+  assert.match(page, /api\/admin\/plans\?project_id/);
+  assert.match(page, /api\/admin\/settings\?project_id/);
+  assert.match(page, /event\.metaKey \|\| event\.ctrlKey/);
+  assert.match(page, /调整项目策略/);
+  assert.doesNotMatch(page, /className="more-button">•••/);
   assert.doesNotMatch(page, /<button disabled>‹/);
   assert.match(page, /pendingConfirmation/);
   assert.doesNotMatch(page, /window\.(confirm|alert|prompt)/);
