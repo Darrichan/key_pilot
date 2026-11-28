@@ -7,6 +7,14 @@ on:
         description: Install the staged WinSeal release registration
         type: boolean
         default: false
+      launch_qa:
+        description: Prepare or revoke a short-lived launch QA card on the testing project
+        type: choice
+        options:
+          - none
+          - prepare
+          - revoke
+        default: none
 
 concurrency:
   group: keypilot-production
@@ -28,6 +36,7 @@ jobs:
           chmod 600 ~/.ssh/keypilot_deploy ~/.ssh/known_hosts
 
       - name: Build, back up and restart KeyPilot
+        if: inputs.launch_qa == 'none'
         env:
           DEPLOY_REVISION: ${{ github.sha }}
           REGISTER_RELEASE: ${{ inputs.register_winseal_release }}
@@ -118,7 +127,39 @@ jobs:
           } | ssh -i ~/.ssh/keypilot_deploy -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes root@156.225.23.173 "DEPLOY_REVISION='$DEPLOY_REVISION' bash -se"
 
       - name: Verify public endpoints
+        if: inputs.launch_qa == 'none'
         run: |
           curl --fail --silent --show-error https://keypilot.darrichan.top/api/v1/keys/current >/dev/null
           code=$(curl --silent --show-error -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' --data '{}' https://keypilot.darrichan.top/api/v1/core/grant)
           test "$code" = 400
+
+      - name: Manage one temporary launch QA card
+        if: inputs.launch_qa != 'none'
+        env:
+          REVISION: ${{ github.sha }}
+          OPERATION: ${{ inputs.launch_qa }}
+          QA_REGISTRATION: ${{ secrets.KEYPILOT_PENDING_LAUNCH_QA }}
+        run: |
+          set -euo pipefail
+          [[ "$REVISION" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$OPERATION" = prepare || "$OPERATION" = revoke ]]
+          [[ "$QA_REGISTRATION" =~ ^[A-Za-z0-9+/]+={0,2}$ ]]
+          {
+            printf 'registration=%s\n' "$QA_REGISTRATION"
+            cat <<'REMOTE'
+          set -euo pipefail
+          umask 077
+          code=$(curl --silent --max-time 5 -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' --data '{}' http://127.0.0.1:3100/api/v1/core/grant)
+          test "$code" = 400
+          data=$(docker inspect keypilot-license-center --format '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Source}}{{end}}{{end}}')
+          test -n "$data" && test -d "$data"
+          stage=$(mktemp -d)
+          trap 'rm -rf "$stage"' EXIT
+          git init -q "$stage/repo"
+          git -C "$stage/repo" fetch --quiet --depth=1 https://github.com/Darrichan/key_pilot.git "$REVISION"
+          git -C "$stage/repo" checkout --quiet --detach FETCH_HEAD
+          printf '%s' "$registration" | base64 -d > "$stage/qa.json"
+          unset registration
+          python3 "$stage/repo/deploy/launch-qa.py" "$OPERATION" "$data" "$stage/qa.json"
+          REMOTE
+          } | ssh -i ~/.ssh/keypilot_deploy -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes root@156.225.23.173 "REVISION='$REVISION' OPERATION='$OPERATION' bash -se"
