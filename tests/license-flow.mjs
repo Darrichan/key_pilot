@@ -93,12 +93,38 @@ test("project, card, activation and anti-replay flow", async () => {
   assert.equal(replay.status, 409);
   assert.equal(replay.body.code, "REQUEST_REPLAYED");
 
+  const deviceId = activation.body.data.device_id;
+  const deviceAction = (action) => json("/api/admin/devices/action", { method: "POST", body: { device_id: deviceId, action } });
+  const activateAgain = async (installation, code) => {
+    const proof = await json("/api/v1/session/challenge", {
+      method: "POST", body: { project_id: project.id, app_id: appId, installation_id: installation },
+    });
+    assert.equal(proof.status, 200);
+    const nonce = proof.body.data.nonce;
+    const time = Math.floor(Date.now() / 1000);
+    return json("/api/v1/licenses/activate", { method: "POST", body: {
+      project_id: project.id, app_id: appId, installation_id: installation, card_code: code,
+      client_version: "1.0.0", device_public_key: publicKey, timestamp: time, nonce,
+      signature: await sign(keyPair.privateKey, [project.id, appId, installation, nonce, time].join("\n")),
+    } });
+  };
+  assert.equal((await deviceAction("block")).status, 200);
+  assert.equal((await activateAgain(installationId, batchResponse.body.codes[1])).body.code, "DEVICE_BLOCKED");
+  assert.equal((await activateAgain(`${installationId}-reinstall`, batchResponse.body.codes[1])).body.code, "DEVICE_BLOCKED");
+  assert.equal((await deviceAction("unbind")).status, 200);
+  const blockedDevices = await json("/api/admin/bootstrap", { method: "GET" });
+  assert.ok(blockedDevices.body.devices.some((device) => device.id === deviceId && device.block_only === 1));
+  assert.equal((await deviceAction("unblock")).status, 200);
+  const restored = await activateAgain(installationId, batchResponse.body.codes[0]);
+  assert.equal(restored.status, 200);
+  const restoredSessionId = restored.body.data.session_id;
+
   const freeze = await json("/api/admin/licenses/action", { method: "POST", body: { license_id: batchResponse.body.licenses[0].id, action: "freeze" } });
   assert.equal(freeze.status, 200);
   const revokedTimestamp = Math.floor(Date.now() / 1000);
   const revokedNonce = base64url(crypto.getRandomValues(new Uint8Array(24)));
-  const revokedSignature = await sign(keyPair.privateKey, `${activation.body.data.session_id}\n${revokedTimestamp}\n${revokedNonce}`);
-  const revokedHeartbeat = await json("/api/v1/session/heartbeat", { method: "POST", body: { project_id: project.id, session_id: activation.body.data.session_id, timestamp: revokedTimestamp, nonce: revokedNonce, signature: revokedSignature } });
+  const revokedSignature = await sign(keyPair.privateKey, `${restoredSessionId}\n${revokedTimestamp}\n${revokedNonce}`);
+  const revokedHeartbeat = await json("/api/v1/session/heartbeat", { method: "POST", body: { project_id: project.id, session_id: restoredSessionId, timestamp: revokedTimestamp, nonce: revokedNonce, signature: revokedSignature } });
   assert.equal(revokedHeartbeat.status, 403);
   assert.equal(revokedHeartbeat.body.code, "SESSION_REVOKED");
 

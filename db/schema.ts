@@ -101,6 +101,19 @@ export const devices = sqliteTable("devices", {
   index("idx_devices_project_last_seen").on(table.projectId, table.lastSeenAt),
 ]);
 
+export const projectDeviceBlocks = sqliteTable("project_device_blocks", {
+  id: text("id").primaryKey(),
+  projectId: text("project_id").notNull().references(() => projects.id, { onDelete: "cascade" }),
+  installationId: text("installation_id").notNull(),
+  keyX: text("key_x"),
+  keyY: text("key_y"),
+  name: text("name").notNull(),
+  createdAt: text("created_at").notNull(),
+}, (table) => [
+  index("idx_device_blocks_installation").on(table.projectId, table.installationId),
+  index("idx_device_blocks_signing_key").on(table.projectId, table.keyX, table.keyY),
+]);
+
 export const challenges = sqliteTable("challenges", {
   id: text("id").primaryKey(),
   projectId: text("project_id").notNull(),
@@ -111,6 +124,12 @@ export const challenges = sqliteTable("challenges", {
   usedAt: text("used_at"),
   createdAt: text("created_at").notNull(),
 }, (table) => [uniqueIndex("idx_challenges_nonce").on(table.nonce)]);
+
+export const winsealDeviceKeys = sqliteTable("winseal_device_keys", {
+  deviceId: text("device_id").primaryKey().references(() => devices.id, { onDelete: "cascade" }),
+  publicKeySpki: text("public_key_spki").notNull(),
+  createdAt: text("created_at").notNull(),
+});
 
 export const sessions = sqliteTable("sessions", {
   id: text("id").primaryKey(),

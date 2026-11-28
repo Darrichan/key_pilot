@@ -31,7 +31,7 @@ type LicenseRow = {
   status: "已激活" | "未激活" | "即将到期" | "已冻结";
 };
 
-type DeviceRow = { id?: string; name: string; owner?: string; project: string; os: string; seen: string; risk: string; online: boolean };
+type DeviceRow = { id?: string; name: string; owner?: string; project: string; projectId: string; os: string; seen: string; risk: string; online: boolean; blockOnly: boolean };
 type SecurityRow = { id?: string; level: string; title: string; meta: string; time: string; action: string };
 type AuditLogRow = { id: string; action: string; resourceType: string; resourceId?: string | null; resourceLabel: string; operator: string; detail: Record<string, unknown>; createdAt: string };
 type MetricValues = { activeLicenses: number; todayActivations: number; onlineDevices: number; riskBlocks: number };
@@ -224,7 +224,8 @@ export default function Home() {
     return item.project === currentProjectName && matchesQuery && (licenseFilter === "全部" || item.status === licenseFilter);
   }), [licenses, query, licenseFilter, currentProjectName]);
 
-  const currentDevices = useMemo(() => deviceRows.filter((item) => item.project === currentProjectName), [deviceRows, currentProjectName]);
+  const currentProjectId = currentProject?.id;
+  const currentDevices = useMemo(() => deviceRows.filter((item) => item.projectId === currentProjectId), [deviceRows, currentProjectId]);
   const currentEvents = useMemo(() => eventRows.filter((item) => item.meta.includes(currentProjectName)), [eventRows, currentProjectName]);
   const alertCount = eventRows.filter((item) => item.level === "高" || item.level === "中").length;
 
@@ -253,8 +254,9 @@ export default function Home() {
       expires: formatExpiry(item.expires, item.remaining_uses, item.activated_at), activatedAt: item.activated_at ? String(item.activated_at) : undefined, status: licenseStatus(String(item.status)),
     }));
     const nextDevices: DeviceRow[] = body.devices.map((item: Record<string, unknown>) => ({
-      id: String(item.id), name: String(item.name), owner: String(item.installation_id), project: String(item.project),
+      id: String(item.id), name: String(item.name), owner: String(item.installation_id), project: String(item.project), projectId: String(item.project_id),
       os: String(item.os_version || item.platform), seen: relativeTime(String(item.last_seen_at)), risk: item.risk === "trusted" ? "可信" : item.risk === "blocked" ? "已封禁" : "观察", online: Boolean(Number(item.online)),
+      blockOnly: Boolean(item.block_only),
     }));
     const nextEvents: SecurityRow[] = body.securityEvents.map((item: Record<string, unknown>) => ({
       id: String(item.id), level: item.level === "high" ? "高" : item.level === "medium" ? "中" : "低", title: String(item.title),
@@ -538,10 +540,8 @@ export default function Home() {
     try {
       const response = await fetch("/api/admin/devices/action", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ device_id: row.id, action }) });
       const body = await response.json(); if (!response.ok) throw new Error(body.message || "设备操作失败");
-      if (action === "unbind") setDeviceRows((items) => items.filter((item) => item.id !== row.id));
-      else if (action === "block" || action === "unblock") setDeviceRows((items) => items.map((item) => item.id === row.id ? { ...item, risk: action === "block" ? "已封禁" : "可信", online: action === "block" ? false : item.online } : item));
-      else if (action === "logout") setDeviceRows((items) => items.map((item) => item.id === row.id ? { ...item, online: false } : item));
-      showToast(action === "unbind" ? "设备已解绑" : action === "logout" ? "设备已强制下线" : action === "block" ? "设备已封禁" : "设备已解除封禁");
+      await refreshDashboard("devices");
+      showToast(action === "unbind" ? "设备已解绑" : action === "logout" ? "设备已强制下线" : action === "block" ? "设备已在当前项目封禁" : "所选封禁记录已解除");
     } catch (error) { showToast(error instanceof Error ? error.message : "设备操作失败"); }
     finally { setBusyLabel(""); }
   }
@@ -558,7 +558,7 @@ export default function Home() {
       setProjects(remaining);
       if (projectId === deleteTarget.id && remaining.length) setProjectId(remaining[0].id);
       setLicenses((items) => items.filter((item) => item.project !== deleteTarget.name));
-      setDeviceRows((items) => items.filter((item) => item.project !== deleteTarget.name));
+      setDeviceRows((items) => items.filter((item) => item.projectId !== deleteTarget.id));
       setEventRows((items) => items.filter((item) => !item.meta.includes(deleteTarget.name)));
       setDeleteTarget(null); setDeleteConfirmation(""); showToast(`项目「${deleteTarget.name}」已删除`);
     } catch (error) { showToast(error instanceof Error ? error.message : "删除项目失败"); }
@@ -875,7 +875,7 @@ function DevicesView({ projectId, rows, onAdjust, onAction }: { projectId: strin
     return () => { alive = false; };
   }, [projectId]);
 
-  return <div className="split-layout"><section className="panel device-panel"><div className="panel-head"><div><h2>授权设备</h2><p>当前项目共有 {rows.length} 台已绑定设备；在线需在两次心跳周期内上报</p></div><span className="live-indicator"><i />实时状态</span></div><div className="device-list">{rows.map((device) => <article key={device.id ?? device.name}><div className="device-icon">▣</div><div className="device-main"><strong>{device.name}</strong><span>{device.owner} · {device.project}</span></div><div className="device-os"><strong>{device.os}</strong><span>{device.seen}</span></div><div className="device-statuses"><StatusBadge status={device.online ? "在线" : "离线"} /><StatusBadge status={device.risk} /></div><div className="row-actions"><button onClick={() => onAction(device, device.risk === "已封禁" ? "unblock" : "block")}>{device.risk === "已封禁" ? "解封" : "封禁"}</button><button onClick={() => onAction(device, "logout")}>下线</button><button className="danger-link" onClick={() => onAction(device, "unbind")}>解绑</button></div></article>)}</div>{!rows.length && <div className="empty-state"><span>▣</span><strong>暂无绑定设备</strong><small>客户端首次激活后会出现在这里</small></div>}</section><aside className="panel lease-card"><span className="eyebrow">LEASE POLICY</span><h2>授权租约策略</h2><p>{policyLoading ? "正在读取项目策略…" : policy ? "当前策略来自服务器配置。" : "策略读取失败，请稍后重试。"}</p><div className="lease-value"><strong>{policy?.lease_hours ?? "—"}</strong><span>小时<br/>授权租约</span></div><dl><div><dt>心跳间隔</dt><dd>{policy ? `${Math.round(policy.heartbeat_seconds / 60)} 分钟` : "—"}</dd></div><div><dt>最大离线</dt><dd>{policy ? `${policy.offline_grace_hours} 小时` : "—"}</dd></div><div><dt>设备上限</dt><dd>按卡密设置</dd></div></dl><button className="button secondary full" onClick={onAdjust}>调整项目策略</button></aside></div>;
+  return <div className="split-layout"><section className="panel device-panel"><div className="panel-head"><div><h2>授权设备</h2><p>封禁适用于当前项目的所有卡密。解绑后仍可在此解封。</p></div><span className="live-indicator"><i />实时状态</span></div><div className="device-list">{rows.map((device) => <article key={device.id ?? device.name}><div className="device-icon">▣</div><div className="device-main"><strong>{device.name}</strong><span>{device.owner} · {device.project}</span></div><div className="device-os"><strong>{device.os}</strong><span>{device.seen}</span></div><div className="device-statuses"><StatusBadge status={device.online ? "在线" : "离线"} /><StatusBadge status={device.risk} /></div><div className="row-actions"><button onClick={() => onAction(device, device.risk === "已封禁" ? "unblock" : "block")}>{device.risk === "已封禁" ? "解封" : "封禁"}</button>{!device.blockOnly && <><button onClick={() => onAction(device, "logout")}>下线</button><button className="danger-link" onClick={() => onAction(device, "unbind")}>解绑</button></>}</div></article>)}</div>{!rows.length && <div className="empty-state"><span>▣</span><strong>暂无绑定设备</strong><small>客户端首次激活后会出现在这里</small></div>}</section><aside className="panel lease-card"><span className="eyebrow">LEASE POLICY</span><h2>授权租约策略</h2><p>{policyLoading ? "正在读取项目策略…" : policy ? "当前策略来自服务器配置。" : "策略读取失败，请稍后重试。"}</p><div className="lease-value"><strong>{policy?.lease_hours ?? "—"}</strong><span>小时<br/>授权租约</span></div><dl><div><dt>心跳间隔</dt><dd>{policy ? `${Math.round(policy.heartbeat_seconds / 60)} 分钟` : "—"}</dd></div><div><dt>最大离线</dt><dd>{policy ? `${policy.offline_grace_hours} 小时` : "—"}</dd></div><div><dt>设备上限</dt><dd>按卡密设置</dd></div></dl><button className="button secondary full" onClick={onAdjust}>调整项目策略</button></aside></div>;
 }
 
 function OpenApiView({ project, onCopy }: { project: Project; onCopy: (message: string) => void }) {
@@ -963,12 +963,14 @@ function actionText(value: string) { return value === "blocked" ? "已阻断" : 
 function formatExpiry(expires: unknown, uses: unknown, activatedAt?: unknown) { const date = expires ? new Date(String(expires)).toLocaleDateString("zh-CN") : ""; if (uses !== null && uses !== undefined) return `${date ? `${date} · ` : ""}剩余 ${Number(uses).toLocaleString()} 次`; if (date) return date; return activatedAt ? "永久有效" : "激活后开始计时"; }
 function formatDateInput(value: Date) { const offset = value.getTimezoneOffset() * 60000; return new Date(value.getTime() - offset).toISOString().slice(0, 10); }
 function parseAuditDetail(value: unknown): Record<string, unknown> { if (value && typeof value === "object") return value as Record<string, unknown>; try { const parsed = JSON.parse(String(value || "{}")); return parsed && typeof parsed === "object" ? parsed : {}; } catch { return {}; } }
-function auditActionText(action: string) { return ({ "project.create": "创建项目", "project.update": "编辑项目", "project.enable": "启用项目", "project.disable": "停用项目", "project.delete": "删除项目", "license.generate": "生成卡密", "license.freeze": "冻结卡密", "license.unfreeze": "解冻卡密", "license.revoke": "作废卡密", "license.change_plan": "修改套餐", "license.set_expiry": "修改到期时间" } as Record<string, string>)[action] ?? action; }
+function auditActionText(action: string) { return ({ "project.create": "创建项目", "project.update": "编辑项目", "project.enable": "启用项目", "project.disable": "停用项目", "project.delete": "删除项目", "license.generate": "生成卡密", "license.freeze": "冻结卡密", "license.unfreeze": "解冻卡密", "license.revoke": "作废卡密", "license.change_plan": "修改套餐", "license.set_expiry": "修改到期时间", "device.block": "封禁设备", "device.unblock": "解封设备" } as Record<string, string>)[action] ?? action; }
 function auditDetailText(row: AuditLogRow) {
   const detail = row.detail;
   if (row.action === "license.generate") return `生成 ${Number(detail.quantity ?? 0).toLocaleString()} 张，前缀 ${String(detail.prefix || "随机")}，设备上限 ${String(detail.max_devices ?? 1)}`;
   if (row.action === "license.set_expiry") return detail.expires_at ? `到期时间改为 ${new Date(String(detail.expires_at)).toLocaleString("zh-CN")}` : "已设为永久有效";
   if (row.action === "license.change_plan") return detail.plan_name ? `套餐改为 ${String(detail.plan_name)}` : "已切换授权套餐";
+  if (row.action === "device.block" && detail.scope === "project") return "封禁适用于当前项目的所有卡密";
+  if (row.action === "device.unblock" && detail.scope === "project") return "已解除所选项目封禁记录";
   if (row.action === "project.create") return `创建项目 ${String(detail.name || row.resourceLabel)}${detail.code ? `（${String(detail.code)}）` : ""}`;
   if (row.action === "project.update") { const parts = [detail.name ? `名称：${String(detail.name)}` : "", detail.environment ? `环境：${detail.environment === "production" ? "正式" : "测试"}` : "", detail.status ? `状态：${detail.status === "active" ? "启用" : "停用"}` : ""].filter(Boolean); return parts.join("，") || "项目设置已修改"; }
   if (row.action === "project.enable" || row.action === "project.disable") return detail.bulk ? "通过批量操作执行" : "项目状态已更新";

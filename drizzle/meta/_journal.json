@@ -36,6 +36,20 @@
       "when": 1788679739022,
       "tag": "0004_colossal_hiroim",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "6",
+      "when": 1795769804958,
+      "tag": "0005_fresh_bloodstrike",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "6",
+      "when": 1795771112967,
+      "tag": "0006_abnormal_sway",
+      "breakpoints": true
     }
   ]
 }

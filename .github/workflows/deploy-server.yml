@@ -2,6 +2,11 @@ name: Deploy KeyPilot server
 
 on:
   workflow_dispatch:
+    inputs:
+      register_winseal_release:
+        description: Install the staged WinSeal release registration
+        type: boolean
+        default: false
 
 concurrency:
   group: keypilot-production
@@ -10,7 +15,7 @@ concurrency:
 jobs:
   deploy:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
     steps:
       - name: Configure SSH
         env:
@@ -22,59 +27,98 @@ jobs:
           printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
           chmod 600 ~/.ssh/keypilot_deploy ~/.ssh/known_hosts
 
-      - name: Update and restart KeyPilot
+      - name: Build, back up and restart KeyPilot
         env:
           DEPLOY_REVISION: ${{ github.sha }}
+          REGISTER_RELEASE: ${{ inputs.register_winseal_release }}
+          RELEASE_REGISTRATION: ${{ secrets.KEYPILOT_PENDING_WINSEAL_RELEASE }}
         run: |
-          ssh -i ~/.ssh/keypilot_deploy -o IdentitiesOnly=yes root@156.225.23.173 "DEPLOY_REVISION='$DEPLOY_REVISION' bash -se" <<'REMOTE'
           set -euo pipefail
+          [[ "$DEPLOY_REVISION" =~ ^[0-9a-f]{40}$ ]]
+          if [ "$REGISTER_RELEASE" = true ]; then
+            [[ "$RELEASE_REGISTRATION" =~ ^[A-Za-z0-9+/]+={0,2}$ ]]
+          else
+            RELEASE_REGISTRATION=
+          fi
+          {
+            printf 'registration=%s\n' "$RELEASE_REGISTRATION"
+            cat <<'REMOTE'
+          set -euo pipefail
+          umask 077
 
           compose_dir=$(docker inspect keypilot-license-center --format '{{ index .Config.Labels "com.docker.compose.project.working_dir" }}')
-          if [ -z "$compose_dir" ] || [ ! -f "$compose_dir/docker-compose.selfhost.yml" ]; then
-            echo "Cannot locate the active KeyPilot compose directory" >&2
-            exit 1
-          fi
-
           repo_root=$(dirname "$compose_dir")
-          case "$repo_root" in
-            /opt/*|/srv/*|/var/www/*) ;;
-            *) echo "Refusing unexpected deployment directory: $repo_root" >&2; exit 1 ;;
-          esac
-
+          case "$repo_root" in /opt/*|/srv/*|/var/www/*) ;; *) exit 1 ;; esac
+          manifest="$compose_dir/docker-compose.selfhost.yml"
           secret_file="$compose_dir/secrets/.dev.vars"
-          if ! grep -q '^LICENSE_STORAGE_KEY=' "$secret_file"; then
-            storage_key=$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\n')
-            printf '\nLICENSE_STORAGE_KEY=%s\n' "$storage_key" >> "$secret_file"
-            chmod 600 "$secret_file"
+          data_dir=$(docker inspect keypilot-license-center --format '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Source}}{{end}}{{end}}')
+          test -f "$secret_file" && test -f "$manifest" && test -n "$data_dir" && test -d "$data_dir"
+          old_image=$(docker inspect keypilot-license-center --format '{{.Image}}')
+          image_name=$(docker inspect keypilot-license-center --format '{{.Config.Image}}')
+          stage=$(mktemp -d)
+          changed=0
+          rollback() {
+            result=$?
+            trap - EXIT
+            if [ "$result" -ne 0 ] && [ "$changed" -eq 1 ]; then
+              set +e
+              install -m 600 "$backup/.dev.vars" "$secret_file.rollback"
+              mv -f "$secret_file.rollback" "$secret_file"
+              docker image tag "$old_image" "$image_name"
+              docker compose -f "$manifest" up -d --no-build --force-recreate keypilot
+              echo 'Previous image and configuration restored. Data snapshot retained.'
+            fi
+            rm -rf "$stage"
+            exit "$result"
+          }
+          trap rollback EXIT
+          git init -q "$stage/repo"
+          git -C "$stage/repo" fetch --quiet --depth=1 https://github.com/Darrichan/key_pilot.git "$DEPLOY_REVISION"
+          git -C "$stage/repo" checkout --quiet --detach FETCH_HEAD
+          test "$(git -C "$stage/repo" rev-parse HEAD)" = "$DEPLOY_REVISION"
+          # Compose settings and volume paths belong to the existing installation.
+          docker build -f "$stage/repo/deploy/Dockerfile.selfhost" -t "keypilot-release:$DEPLOY_REVISION" "$stage/repo"
+          cp "$secret_file" "$stage/new-env"
+          if [ -n "$registration" ]; then
+            printf '%s' "$registration" | base64 -d > "$stage/registration.json"
+            unset registration
+            python3 "$stage/repo/deploy/register-winseal.py" "$stage/new-env" "$stage/registration.json"
+            rm "$stage/registration.json"
           fi
+          # Stop before copying D1 so the snapshot includes a consistent database and journal.
+          install -d -m 700 /var/backups/keypilot
+          backup=$(mktemp -d "/var/backups/keypilot/${DEPLOY_REVISION:0:12}.XXXXXXXX")
+          cp "$secret_file" "$backup/.dev.vars"
+          printf '%s\n' "$old_image" > "$backup/image-id"
+          docker image tag "$old_image" "keypilot-rollback:$(basename "$backup" | tr '[:upper:]' '[:lower:]')"
+          changed=1
+          docker compose -f "$manifest" stop keypilot
+          cp -a "$data_dir" "$backup/data"
+          echo "Backed up the previous configuration and D1 at $backup"
+          install -m 600 "$stage/new-env" "$secret_file.next"
+          mv -f "$secret_file.next" "$secret_file"
+          docker image tag "keypilot-release:$DEPLOY_REVISION" "$image_name"
+          docker compose -f "$manifest" up -d --no-build --force-recreate keypilot
 
-          release_dir=$(mktemp -d)
-          trap 'rm -rf "$release_dir"' EXIT
-          git clone --depth 1 https://github.com/Darrichan/key_pilot.git "$release_dir/repo"
-          tar --exclude='.git' --exclude='deploy/data' --exclude='deploy/secrets' -C "$release_dir/repo" -cf - . | tar -C "$repo_root" -xf -
-          printf '%s\n' "$DEPLOY_REVISION" > "$repo_root/.deployed-revision"
-
-          cd "$compose_dir"
-          docker compose -f docker-compose.selfhost.yml up -d --build
-
-          for attempt in $(seq 1 24); do
-            health=$(docker inspect keypilot-license-center --format '{{ if .State.Health }}{{ .State.Health.Status }}{{ else }}none{{ end }}')
-            if [ "$health" = "healthy" ]; then
-              curl --fail --silent http://127.0.0.1:3100/api/v1/keys/current >/dev/null
+          for ((attempt=0; attempt<45; attempt++)); do
+            health=$(docker inspect keypilot-license-center --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}')
+            if [ "$health" = healthy ] && curl --fail --silent http://127.0.0.1:3100/api/v1/keys/current >/dev/null; then
+              code=$(curl --silent --max-time 5 -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' --data '{}' http://127.0.0.1:3100/api/v1/core/grant)
+              test "$code" = 400
+              printf '%s\n' "$DEPLOY_REVISION" > "$repo_root/.deployed-revision"
               echo "KeyPilot deployment is healthy at $DEPLOY_REVISION"
               exit 0
             fi
-            if [ "$health" = "unhealthy" ]; then
-              docker logs --tail 120 keypilot-license-center
-              exit 1
-            fi
-            sleep 5
+            [ "$health" != unhealthy ] || exit 1
+            sleep 3
           done
-
-          docker logs --tail 120 keypilot-license-center
-          echo "Timed out waiting for KeyPilot health check" >&2
+          echo 'KeyPilot did not become healthy.' >&2
           exit 1
           REMOTE
+          } | ssh -i ~/.ssh/keypilot_deploy -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes root@156.225.23.173 "DEPLOY_REVISION='$DEPLOY_REVISION' bash -se"
 
-      - name: Verify public endpoint
-        run: curl --fail --silent --show-error https://keypilot.darrichan.top/api/v1/keys/current >/dev/null
+      - name: Verify public endpoints
+        run: |
+          curl --fail --silent --show-error https://keypilot.darrichan.top/api/v1/keys/current >/dev/null
+          code=$(curl --silent --show-error -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' --data '{}' https://keypilot.darrichan.top/api/v1/core/grant)
+          test "$code" = 400

@@ -34,11 +34,23 @@ async function initializeDatabase() {
     `CREATE TABLE IF NOT EXISTS devices (id TEXT PRIMARY KEY, project_id TEXT NOT NULL, license_id TEXT NOT NULL, installation_id TEXT NOT NULL, name TEXT NOT NULL, public_key_jwk TEXT NOT NULL, fingerprint_hash TEXT NOT NULL, platform TEXT NOT NULL DEFAULT 'windows', os_version TEXT, status TEXT NOT NULL DEFAULT 'trusted', last_seen_at TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)`,
     `CREATE UNIQUE INDEX IF NOT EXISTS idx_devices_license_installation ON devices(license_id, installation_id)`,
     `CREATE INDEX IF NOT EXISTS idx_devices_project_last_seen ON devices(project_id, last_seen_at)`,
+    `CREATE TABLE IF NOT EXISTS project_device_blocks (id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE, installation_id TEXT NOT NULL, key_x TEXT, key_y TEXT, name TEXT NOT NULL, created_at TEXT NOT NULL)`,
+    `CREATE INDEX IF NOT EXISTS idx_device_blocks_installation ON project_device_blocks(project_id, installation_id)`,
+    `CREATE INDEX IF NOT EXISTS idx_device_blocks_signing_key ON project_device_blocks(project_id, key_x, key_y)`,
+    `INSERT OR IGNORE INTO project_device_blocks(id, project_id, installation_id, key_x, key_y, name, created_at)
+      SELECT d.id, d.project_id, d.installation_id, json_extract(d.public_key_jwk, '$.x'),
+        json_extract(d.public_key_jwk, '$.y'), d.name, d.updated_at
+      FROM devices d JOIN projects p ON p.id = d.project_id WHERE d.status = 'blocked'`,
+    `CREATE TABLE IF NOT EXISTS winseal_device_keys (device_id TEXT PRIMARY KEY REFERENCES devices(id) ON DELETE CASCADE, public_key_spki TEXT NOT NULL, created_at TEXT NOT NULL)`,
     `CREATE TABLE IF NOT EXISTS challenges (id TEXT PRIMARY KEY, project_id TEXT NOT NULL, app_id TEXT NOT NULL, installation_id TEXT NOT NULL, nonce TEXT NOT NULL, expires_at TEXT NOT NULL, used_at TEXT, created_at TEXT NOT NULL)`,
     `CREATE UNIQUE INDEX IF NOT EXISTS idx_challenges_nonce ON challenges(nonce)`,
     `CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, project_id TEXT NOT NULL, app_id TEXT NOT NULL, license_id TEXT NOT NULL, device_id TEXT NOT NULL, token_id TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'active', expires_at TEXT NOT NULL, lease_expires_at TEXT NOT NULL, last_seen_at TEXT NOT NULL, ip_address TEXT, created_at TEXT NOT NULL)`,
     `CREATE UNIQUE INDEX IF NOT EXISTS idx_sessions_token_id ON sessions(token_id)`,
     `CREATE INDEX IF NOT EXISTS idx_sessions_project_status_seen ON sessions(project_id, status, last_seen_at)`,
+    `UPDATE sessions SET status = 'revoked' WHERE status = 'active' AND EXISTS(
+      SELECT 1 FROM devices d JOIN project_device_blocks b ON b.project_id = d.project_id
+      WHERE d.id = sessions.device_id AND (b.installation_id = d.installation_id
+        OR (b.key_x = json_extract(d.public_key_jwk, '$.x') AND b.key_y = json_extract(d.public_key_jwk, '$.y'))))`,
     `CREATE TABLE IF NOT EXISTS request_nonces (id TEXT PRIMARY KEY, project_id TEXT NOT NULL, nonce TEXT NOT NULL, created_at TEXT NOT NULL)`,
     `CREATE UNIQUE INDEX IF NOT EXISTS idx_request_nonces_project_nonce ON request_nonces(project_id, nonce)`,
     `CREATE TABLE IF NOT EXISTS security_events (id TEXT PRIMARY KEY, project_id TEXT NOT NULL, level TEXT NOT NULL, event_type TEXT NOT NULL, title TEXT NOT NULL, detail TEXT NOT NULL, device_id TEXT, ip_address TEXT, action TEXT NOT NULL, created_at TEXT NOT NULL)`,
@@ -84,7 +96,12 @@ export function now() {
 }
 
 export async function audit(userId: string, projectId: string | null, action: string, resourceType: string, resourceId: string | null, detail: Record<string, unknown> = {}) {
-  await run("INSERT INTO audit_logs(id, user_id, project_id, action, resource_type, resource_id, detail, created_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?)", id("audit"), userId, projectId, action, resourceType, resourceId, JSON.stringify(detail), now());
+  await prepareAudit(userId, projectId, action, resourceType, resourceId, detail).run();
+}
+
+export function prepareAudit(userId: string, projectId: string | null, action: string, resourceType: string, resourceId: string | null, detail: Record<string, unknown> = {}) {
+  return database().prepare("INSERT INTO audit_logs(id, user_id, project_id, action, resource_type, resource_id, detail, created_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?)")
+    .bind(id("audit"), userId, projectId, action, resourceType, resourceId, JSON.stringify(detail), now());
 }
 
 export async function consumeRateLimit(key: string, limit: number, windowSeconds: number) {

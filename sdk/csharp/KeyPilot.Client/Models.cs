@@ -32,3 +32,9 @@ public sealed class KeyPilotException(string code, string message, int statusCod
     public string Code { get; } = code;
     public int StatusCode { get; } = statusCode;
 }
+
+/// <summary>A native WinSeal card and the server timestamps used to schedule renewal.</summary>
+/// <param name="Card">The signed WSCARD1 bytes accepted by the native WinSeal runtime.</param>
+/// <param name="ExpiresAt">The card expiry reported by the service.</param>
+/// <param name="ServerTime">The server time when the card was issued.</param>
+public sealed record WinSealGrant(byte[] Card, DateTimeOffset ExpiresAt, DateTimeOffset ServerTime);

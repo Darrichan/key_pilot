@@ -34,6 +34,7 @@ npm run build
 - `sdk/csharp`：C#/WPF Windows客户端SDK基础包。
 - `docs/openapi.yaml`：客户端接口规范。
 - `docs/security-model.md`：签名格式和信任边界。
+- [WinSeal 在线核心授权](docs/winseal.md)说明发钥配置、客户端调用和回归测试。
 
 ## 客户端安全约束
 
